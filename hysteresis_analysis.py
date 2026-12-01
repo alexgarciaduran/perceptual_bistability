@@ -14963,6 +14963,7 @@ def peak_vs_nbins(n=1, nbins_range=range(4, 16), min_durations=5,
 
 if __name__ == '__main__':
     print('Running hysteresis_analysis.py')
+    plot_params_distros(ndt=False)
     # plot_pupil_traces()
     # fig_align, fig_noalign = plot_eye_tracker_multipanel(
     #                             data_folder=DATA_FOLDER,
@@ -14991,7 +14992,7 @@ if __name__ == '__main__':
     # simple_optimal_eta_quartic_potential(a=1.)
     # simple_optimal_eta_quartic_potential(a=1.5)
     # optimal_escape_eta_with_all_functional(j=1.3, theta=0., D=0.02)
-    plot_peak_amplitude_vs_prediction(pshuffles=(1., 0.7, 0.))
+    # plot_peak_amplitude_vs_prediction(pshuffles=(1., 0.7, 0.))
     # plot_eta()
     # optimal_b_escape(J=1.3, theta=0., k=1)
     # optimal_eta_and_stimuli(J=1.3, sigma=0.2, alpha=2, theta=0.1, T=2,
