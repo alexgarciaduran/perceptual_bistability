@@ -395,8 +395,8 @@ def count_fixed_points(j, b=0, theta=THETA, n_seeds=2000, atol=1e-2):
     return len(fps), int((idxs == 0).sum()), int((idxs == 1).sum())
 
 
-def plot_n_fixed_points(j_list=np.arange(0., 2.01, 0.05), b=0, theta=THETA,
-                        n_seeds=2000):
+def plot_n_fixed_points(j_list=np.arange(0., 2.01, 0.01), b=0, theta=THETA,
+                        n_seeds=4000):
     """Number of mean-field fixed points as a function of coupling J."""
     os.makedirs(SV_FOLDER, exist_ok=True)
     total, stable, saddle = np.array([count_fixed_points(j, b, theta, n_seeds)
@@ -814,9 +814,11 @@ def plot_peak_projection_vs_J(js=(0.4, 0.6, 0.8, 1.0, 1.2, 1.4), theta=THETA):
 
 def nucleation_chain(j, face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA, dt=5e-3, nsteps=15000):
     """
-    Deterministic [0] -> face-domain -> [1] path (flow-MEP chain) through the two face saddles,
-    computed in the symmetric (face-value y, rest-value z) 2-D invariant subspace. Returns the
-    mean-spin path, or None if the face domain is not a stable attractor at this J (J < ~1.7).
+    Deterministic [0] -> face -> [1] heteroclinic path in the symmetric (face-value y, rest-value z)
+    2-D invariant subspace. Two regimes: for J >~ 1.7 the face domain is a stable attractor and the
+    path is a two-step chain through two saddles (with a dwell at the face); for 1 < J <~ 1.7 the
+    face is an index-1 saddle and the path is a single heteroclinic through it (no dwell, still rides
+    lambda=1). Returns the mean-spin path, or None if there are no two distinct wells (J <= 1/3).
     """
     face = np.asarray(face, bool)
     lift = lambda y, z: np.where(face, y, z)
@@ -836,10 +838,12 @@ def nucleation_chain(j, face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA, dt=5e-3, nst
                 if not any(np.linalg.norm(s - u) < 1e-4 for u in fps):
                     fps.append(s)
     attr = [s for s in fps if idx2(s) == 0]; sadd = [s for s in fps if idx2(s) == 1]
-    if len(attr) < 4:
+    if len(attr) < 2:
         return None
     near = lambda pt: attr[int(np.argmin([np.linalg.norm(pt - a) for a in attr]))]
-    ll, hl, hh = near([0.02, 0.02]), near([0.98, 0.02]), near([0.98, 0.98])
+    ll, hh = near([0.02, 0.02]), near([0.98, 0.98])
+    if np.linalg.norm(ll - hh) < 0.1:
+        return None                                     # no two distinct wells (J <= 1/3)
     def descend(S):
         wv, vv = np.linalg.eig(jac2(S)); u = np.real(vv[:, np.argmax(wv.real)]); u = u / np.linalg.norm(u)
         out = []
@@ -851,22 +855,38 @@ def nucleation_chain(j, face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA, dt=5e-3, nst
                     break
             out.append(np.array(tr))
         return out
-    def leg(A, B):                                      # the saddle whose flow connects A and B
+    joins = lambda e, A, B: (min(np.linalg.norm(e[0] - A), np.linalg.norm(e[1] - A)) < 0.05 and
+                             min(np.linalg.norm(e[0] - B), np.linalg.norm(e[1] - B)) < 0.05)
+    def leg(A, B):                                      # a saddle whose unstable manifold joins A and B
         for S in sadd:
             d = descend(S); e = [o[-1] for o in d]
-            if (min(np.linalg.norm(e[0] - A), np.linalg.norm(e[1] - A)) < 0.05 and
-                    min(np.linalg.norm(e[0] - B), np.linalg.norm(e[1] - B)) < 0.05):
+            if joins(e, A, B):
                 return d, e
         return None
-    c1, c2 = leg(ll, hl), leg(hl, hh)
-    if c1 is None or c2 is None:
+    # Case A (J >~ 1.7): stable face domain -> two-step chain [0] -> S1 -> F -> S2 -> [1]
+    if len(attr) >= 4:
+        hl = near([0.98, 0.02])
+        if min(np.linalg.norm(hl - ll), np.linalg.norm(hl - hh)) > 0.1:
+            c1, c2 = leg(ll, hl), leg(hl, hh)
+            if c1 and c2:
+                d1, e1 = c1; d2, e2 = c2
+                a = int(np.argmin([np.linalg.norm(e1[0] - ll), np.linalg.norm(e1[1] - ll)])); s1lo, s1F = d1[a], d1[1 - a]
+                b = int(np.argmin([np.linalg.norm(e2[0] - hh), np.linalg.norm(e2[1] - hh)])); s2hi, s2F = d2[b], d2[1 - b]
+                yz = np.vstack([s1lo[::-1], s1F, s2F[::-1], s2hi])
+                return 2 * np.array([lift(y, z) for y, z in yz]) - 1
+    # Case B (1 < J <~ 1.7): the transition state is one index-1 saddle joining the wells; pick the
+    # most face-broken one (largest y - z, which rides lambda=1; the diagonal saddle has y == z)
+    cands = []
+    for S in sadd:
+        d = descend(S); e = [o[-1] for o in d]
+        if joins(e, ll, hh):
+            cands.append((S[0] - S[1], d, e))
+    if not cands:
         return None
-    d1, e1 = c1; d2, e2 = c2
-    a = int(np.argmin([np.linalg.norm(e1[0] - ll), np.linalg.norm(e1[1] - ll)]))
-    s1lo, s1F = d1[a], d1[1 - a]
-    b = int(np.argmin([np.linalg.norm(e2[0] - hh), np.linalg.norm(e2[1] - hh)]))
-    s2hi, s2F = d2[b], d2[1 - b]
-    yz = np.vstack([s1lo[::-1], s1F, s2F[::-1], s2hi])   # [0] -> S1 -> F -> S2 -> [1]
+    cands.sort(key=lambda c: -c[0])
+    _, d, e = cands[0]
+    a = int(np.argmin([np.linalg.norm(e[0] - ll), np.linalg.norm(e[1] - ll)])); slo, shi = d[a], d[1 - a]
+    yz = np.vstack([slo[::-1], shi])                    # [0] -> S -> [1]
     return 2 * np.array([lift(y, z) for y, z in yz]) - 1
 
 
@@ -906,13 +926,13 @@ def plot_nucleation_grid(js=(1.7, 2.0, 2.5, 3.0), face=(0, 0, 0, 0, 1, 1, 1, 1),
 def plot_nucleation_eigengrid(j, face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
                               background='drift', with_sim=False):
     """
-    The deterministic nucleation chain [0] -> face -> [1] drawn on the eigenmode-pair grid
-    (plot_eigengrid) over the drift landscape. Needs J >~ 1.7 (stable face domain). with_sim
+    The deterministic [0] -> face -> [1] heteroclinic (two-step chain for J >~ 1.7, single face-saddle
+    crossing for 1 < J <~ 1.7) drawn on the eigenmode-pair grid over the drift landscape. with_sim
     overlays the aligned mean switch, which needs cached_mf at this J.
     """
     m = nucleation_chain(j, face, theta)
     if m is None:
-        print('No stable face-domain chain at J={:.2f} (need J >~ 1.7).'.format(j))
+        print('No face heteroclinic at J={:.2f} (need J > 1 for a face route).'.format(j))
         return None
     sims = [mean_aligned_switch(cached_mf(j), theta)] if with_sim else []
     return plot_eigengrid(m, sims, j, theta=theta, name='nucleation', background=background)
@@ -954,7 +974,109 @@ def plot_noise_sweep(js=(0.5, 0.7, 0.9, 1.1), noises=(0.25, 0.3, 0.4), theta=THE
     return fig
 
 
-def plot_everything(j, theta=THETA, recompute=False):
+def plot_committor(j, noise=0.4, face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA, N=100, with_sim=True):
+    """
+    Transition Path Theory in the 2-D (y=face, z=rest) reduced plane: solve the committor q
+    (backward Kolmogorov: f.grad q + D laplacian q = 0, f = reduced MF drift, D = noise^2/8, with
+    q=0 on [0], q=1 on [1]), draw the q=1/2 separatrix, and trace the conditioned (Doob) average
+    transition path dx/ds = f + 2D grad(ln q). Overlays the heteroclinic and the aligned sim in
+    (lambda=3, |lambda=1|). Works at any J; the noise sets the diffusion D.
+    """
+    import scipy.sparse as sp
+    from scipy.sparse.linalg import spsolve
+    from scipy.interpolate import RegularGridInterpolator
+    import mean_field_necker as mf
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    face = np.asarray(face, bool); lift = lambda y, z: np.where(face, y, z)
+    g_at = lambda y, z: (lambda fl: np.array([fl[face].mean(), fl[~face].mean()]))(mf_flow(lift(y, z), j, 0, theta))
+    eps = 0.02; yy = np.linspace(eps, 1 - eps, N); h = yy[1] - yy[0]; D = noise ** 2 / 8
+    q_hi, q_lo, _ = mf.get_unst_and_stab_fp(j, 0)
+    ix = lambda i, k: i * N + k
+    A = sp.lil_matrix((N * N, N * N)); b = np.zeros(N * N)
+    for i in range(N):
+        for k in range(N):
+            I = ix(i, k); y, z = yy[i], yy[k]
+            if y < q_lo + 0.07 and z < q_lo + 0.07:
+                A[I, I] = 1; continue                       # q = 0 on [0]
+            if y > q_hi - 0.07 and z > q_hi - 0.07:
+                A[I, I] = 1; b[I] = 1; continue             # q = 1 on [1]
+            if i == 0:
+                A[I, I] = 1; A[I, ix(1, k)] = -1; continue  # reflecting edges
+            if i == N - 1:
+                A[I, I] = 1; A[I, ix(N - 2, k)] = -1; continue
+            if k == 0:
+                A[I, I] = 1; A[I, ix(i, 1)] = -1; continue
+            if k == N - 1:
+                A[I, I] = 1; A[I, ix(i, N - 2)] = -1; continue
+            gy, gz = g_at(y, z)
+            A[I, ix(i + 1, k)] += gy / (2 * h) + D / h ** 2; A[I, ix(i - 1, k)] += -gy / (2 * h) + D / h ** 2
+            A[I, ix(i, k + 1)] += gz / (2 * h) + D / h ** 2; A[I, ix(i, k - 1)] += -gz / (2 * h) + D / h ** 2
+            A[I, I] += -4 * D / h ** 2
+    q = np.clip(spsolve(A.tocsr(), b).reshape(N, N), 0, 1)
+    qi = RegularGridInterpolator((yy, yy), q, bounds_error=False, fill_value=None)
+    gqy, gqz = np.gradient(q, h)
+    gyi = RegularGridInterpolator((yy, yy), gqy, bounds_error=False, fill_value=0.)
+    gzi = RegularGridInterpolator((yy, yy), gqz, bounds_error=False, fill_value=0.)
+    # average path = steepest committor-ascent, traced from the q=1/2 saddle both ways
+    diagq = np.array([float(qi([t, t]).item()) for t in yy])
+    t05 = yy[int(np.argmin(np.abs(diagq - 0.5)))]
+    grad = lambda pt: np.array([float(gyi(pt).item()), float(gzi(pt).item())])
+    halves = []
+    for sgn in (1, -1):
+        pp = np.array([t05, t05]); seg = [pp.copy()]
+        for _ in range(8000):
+            gq = grad(pp); nn = np.linalg.norm(gq)
+            if nn < 1e-7:
+                break
+            pp = np.clip(pp + sgn * 5e-4 * gq / nn, eps, 1 - eps); seg.append(pp.copy())
+            qp = float(qi(pp).item())
+            if qp > 0.995 or qp < 0.005:
+                break
+        halves.append(np.array(seg))
+    tr = np.vstack([halves[1][::-1], halves[0]])        # [0] side -> saddle -> [1] side
+
+    def relax(start, nsteps=5000):                      # extend into the wells along the flow
+        pp = start.copy(); seg = [pp.copy()]
+        for _ in range(nsteps):
+            gg = g_at(pp[0], pp[1]); pp = np.clip(pp + 5e-3 * gg, eps, 1 - eps); seg.append(pp.copy())
+            if np.max(np.abs(gg)) < 1e-6:
+                break
+        return np.array(seg)
+    tr = np.vstack([relax(tr[0])[::-1], tr, relax(tr[-1])])
+    w, V = np.linalg.eigh(theta); o = np.argsort(-w); V = V[:, o]; v3 = V[:, 0]; V1 = V[:, 1:4]
+    pj = lambda m: np.array([m @ v3, np.linalg.norm(m @ V1)])
+    P = np.array([pj(2 * lift(y, z) - 1) for y, z in tr])
+    mb = (tr[:, 0] + tr[:, 1]) - 1                       # uniform magnetization along the path
+    sp = (lambda s: s * (1 - s))(1 / (1 + np.exp(-6 * j * mb)))
+    tube = noise * np.sqrt(2 / np.clip(np.abs(4 * j * sp - 1), 0.02, None))   # lambda=1 fluctuation std
+    fig, ax = plt.subplots(1, 2, figsize=(14, 5.5))
+    cf = ax[0].contourf(yy, yy, q.T, levels=20, cmap='coolwarm'); plt.colorbar(cf, ax=ax[0], label='committor q')
+    ax[0].contour(yy, yy, q.T, levels=[0.5], colors='k', linewidths=2)
+    ax[0].plot(tr[:, 0], tr[:, 1], color='lime', lw=3, label='avg (committor) path')
+    ax[0].plot([0, 1], [0, 1], 'w--', lw=1)
+    ax[0].set_xlabel('y  (face belief)'); ax[0].set_ylabel('z  (rest belief)')
+    ax[0].set_title('committor q, J={}, noise={}'.format(j, noise)); ax[0].legend(loc='lower right')
+    ax[1].plot(P[:, 0], P[:, 1], color='lime', lw=3, label='committor avg path (mean)')
+    ax[1].plot(P[:, 0], tube, color='green', ls=':', lw=2, label=r'tube width ($\lambda$=1 fluctuation)')
+    ax[1].fill_between(P[:, 0], 0, tube, color='green', alpha=0.15)
+    het = nucleation_chain(j, face, theta)
+    if het is not None:
+        Ph = np.array([pj(m) for m in het]); Ph = Ph[::-1] if Ph[0, 0] > Ph[-1, 0] else Ph
+        ax[1].plot(Ph[:, 0], Ph[:, 1], color='orange', lw=2.5, label='heteroclinic')
+    if with_sim:
+        Ps = np.array([pj(m) for m in mean_aligned_switch(cached_mf(j), theta)])
+        Ps = Ps[::-1] if Ps[0, 0] > Ps[-1, 0] else Ps
+        ax[1].plot(Ps[:, 0], Ps[:, 1], color='magenta', lw=2.5, label='sim (avg)')
+    ax[1].axhline(0, color='k', ls='--', lw=1)
+    ax[1].set_xlabel(r'$\lambda=3$  (magnetization)'); ax[1].set_ylabel(r'$\|\lambda=1\|$')
+    ax[1].set_title('paths in eigen-coordinates'); ax[1].legend()
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_committor_j{}_n{}.png'.format(j, noise), dpi=200)
+    return fig
+
+
+def plot_everything(j, theta=THETA, recompute=False,
+                    field_action='drift'):
     """
     Full figure suite comparing the deterministic routes with the simulated switch.
 
@@ -984,9 +1106,9 @@ def plot_everything(j, theta=THETA, recompute=False):
                         j, theta=theta, dts=[5e-3, 5e-3, 5e-3, 1e-2, 1e-2])
     # action landscapes with the simulated switch overlaid, both transverse planes
     plot_action_landscape([mapm3, diag, sim_aln], [r'MAP $\lambda$=-3', 'diagonal', 'sim aligned'],
-                          j, theta=theta, name='routes', trans='lam-3')
+                          j, theta=theta, name='routes', trans='lam-3', field=field_action)
     plot_action_landscape([map1, diag, sim_aln], [r'MAP $\lambda$=1', 'diagonal', 'sim aligned'],
-                          j, theta=theta, name='routes', trans='lam1')
+                          j, theta=theta, name='routes', trans='lam1', field=field_action)
     # averaged sims on the action-landscape eigengrid (drift background)
     plot_eigengrid(mapm3, [sim_aln], j, theta=theta, name='MAPsim', background='drift')
     plot_eigengrid(mep, [sim_aln], j, theta=theta, name='MEPsim', background='drift')
@@ -1204,31 +1326,51 @@ def cached_map(j, seed='lam-3', recompute=False, theta=THETA, optimizer='adam'):
                                                init='line', eig_dir=eig, init_noise=0,
                                                step_size=step_size, optimizer=optimizer)
         return 2 * x.detach().numpy() - 1
-    return cached('map_{}_j{}'.format(seed, j), fn, recompute)
+    return cached('map_{}_{}_j{}'.format(seed, optimizer, j), fn, recompute)
 
 
-def plot_action_vs_time(paths, labels, j, b=0, theta=THETA, name='actiontime', dts=5e-3, noise=0.1):
+def energy_density(m, theta=THETA):
+    """Naive mean-field energy -0.5 m^T theta m at each point of a mean-spin path."""
+    return -0.5 * np.einsum('ti,ij,tj->t', m, theta, m)
+
+
+def resample_arc(m, n):
+    """Resample a mean-spin path to n points uniform in arc length."""
+    d = np.sqrt((np.diff(m, axis=0) ** 2).sum(1)); s = np.concatenate([[0], np.cumsum(d)])
+    if s[-1] == 0:
+        return np.repeat(m[:1], n, axis=0)
+    s = s / s[-1]; g = np.linspace(0, 1, n)
+    return np.array([np.interp(g, s, m[:, i]) for i in range(m.shape[1])]).T
+
+
+def plot_action_vs_time(paths, labels, j, b=0, theta=THETA, name='actiontime', dts=5e-3,
+                        noise=0.1, cost='action', resample=None):
     """
-    Direct Freidlin-Wentzell action density |qdot - f|^2/(2 sigma^2) and its cumulative.
-
-    No resampling: each path keeps its own points and its own dt (scalar or per-path
-    list in dts); the time axis is normalized to each path's own duration (x in [0, 1])
-    so the shapes overlay. Each total S is then that path's genuine action -- the
-    optimiser MAPs recover ~390 (lambda=-3) / ~412 (diagonal) / ~416 (lambda=1).
+    Cost of each trajectory over (per-duration normalized) time and cumulated.
+    cost='action' -> Freidlin-Wentzell density |qdot - f|^2/(2 sigma^2); cost='energy' -> MF energy
+    -0.5 m^T theta m. resample=None keeps each path's own points and dt (good when the paths share a
+    timing, e.g. the optimiser MAPs); resample=N puts every path on a common clock (N points uniform
+    in arc length) -- needed when mixing optimiser-timed and flow-timed (MEP, heteroclinic) paths,
+    whose native timings are not comparable. The time axis is normalized to each path's duration.
     """
     os.makedirs(SV_FOLDER, exist_ok=True)
     colors = ['firebrick', 'royalblue', 'navy', 'orange', 'purple', 'seagreen']
     if np.isscalar(dts):
         dts = [dts] * len(paths)
+    tag = 'S' if cost == 'action' else r'$\int$E'
+    yi = (r'action density $|\dot q-f|^2/2\sigma^2$' if cost == 'action'
+          else r'energy $-\frac{1}{2} m^\top\theta m$')
+    yc = r'cumulative action $S(t)$' if cost == 'action' else r'cumulative $\int E\,dt$'
     fig, ax = plt.subplots(ncols=2, figsize=(14, 5))
     for i, (p, lab, pdt) in enumerate(zip(paths, labels, dts)):
-        d = action_density(p, j, b, theta, pdt) / (2 * noise ** 2)
+        if resample:
+            p = resample_arc(p, resample)
+        d = energy_density(p, theta) if cost == 'energy' else action_density(p, j, b, theta, pdt) / (2 * noise ** 2)
         tn = np.linspace(0, 1, len(p))
-        ax[0].plot(tn, d, color=colors[i % 6], lw=2, label='{} (S={:.1f})'.format(lab, d.sum() * pdt))
+        ax[0].plot(tn, d, color=colors[i % 6], lw=2, label='{} ({}={:.1f})'.format(lab, tag, d.sum() * pdt))
         ax[1].plot(tn, np.cumsum(d) * pdt, color=colors[i % 6], lw=2, label=lab)
-    ax[0].set_ylabel(r'action density $|\dot q-f|^2/2\sigma^2$')
-    ax[0].set_title('instantaneous action, J={}'.format(j))
-    ax[1].set_ylabel(r'cumulative action $S(t)$'); ax[1].set_title('cumulative action, J={}'.format(j))
+    ax[0].set_ylabel(yi); ax[0].set_title('instantaneous {}, J={}'.format(cost, j))
+    ax[1].set_ylabel(yc); ax[1].set_title('cumulative {}, J={}'.format(cost, j))
     for a in ax:
         a.set_xlabel('time (normalized to each duration)')
         a.spines['right'].set_visible(False); a.spines['top'].set_visible(False)
@@ -1237,6 +1379,26 @@ def plot_action_vs_time(paths, labels, j, b=0, theta=THETA, name='actiontime', d
     fig.savefig(SV_FOLDER + 'fig_{}_j{}.png'.format(name, j), dpi=400, bbox_inches='tight')
     fig.savefig(SV_FOLDER + 'fig_{}_j{}.pdf'.format(name, j), dpi=400, bbox_inches='tight')
     return fig
+
+
+def plot_cost_comparison(j, cost='action', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
+                         recompute=False, with_sim=False):
+    """
+    Cost (action or energy) over time and cumulated for the deterministic routes: MAP from two seeds
+    (both GD, for smooth paths), the uniform MEP, and the face heteroclinic (if J > 1). with_sim
+    appends the aligned mean simulated switch (needs cached_mf at this J).
+    """
+    paths = [cached_map(j, 'lam-3', recompute, theta, optimizer='gd'),   # GD -> smooth path (no Adam jitter)
+             cached_map(j, 'lam1', recompute, theta, optimizer='gd'),
+             mf_mep(j, theta=theta, uniform=True)]
+    labels = [r'MAP $\lambda$=-3', r'MAP $\lambda$=1', 'MEP']
+    het = nucleation_chain(j, face, theta)
+    if het is not None:
+        paths.append(het); labels.append('heteroclinic')
+    if with_sim:
+        paths.append(mean_aligned_switch(cached_mf(j), theta)); labels.append('sim (avg)')
+    return plot_action_vs_time(paths, labels, j, theta=theta, cost=cost, dts=5e-3,
+                               resample=600, name='cost_' + cost)
 
 
 def plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP'):
@@ -1417,13 +1579,20 @@ def plot_transitions(j_list=(0.6, 1.3), b=0, theta=THETA, recompute=False):
 
 if __name__ == '__main__':
     # plot_transitions(j_list=(0.6, 1.3))
-    # plot_eigen_traces(j=1.2, theta=THETA, n_show=80, smooth_mf=21)
-    plot_nucleation_grid(js=(1.7, 2.0, 2.5, 3.0), face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA)
+    plot_eigen_traces(j=1.2, theta=THETA, n_show=80, smooth_mf=21)
+    plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
+    # plot_nucleation_grid(js=(1.7, 2.0, 2.5, 3.0), face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA)
     # plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
     # plot_everything(j=1.2)
-    # plot_everything(j=0.6)
+    # plot_everything(j=0.6, field_action='energy')
     # plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP')
     # plot_variance_envelope()
     # plot_peak_projection_vs_J()
-    # plot_n_fixed_points()
-    plot_nucleation_eigengrid(2.5, with_sim=True) 
+    plot_n_fixed_points()
+    plot_nucleation_eigengrid(0.8, with_sim=True)
+    plot_nucleation_eigengrid(1.2, with_sim=True)
+    j = 2
+    plot_cost_comparison(j, cost='energy', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
+                             recompute=False, with_sim=True)
+    plot_cost_comparison(j, cost='action', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
+                             recompute=False, with_sim=True)
