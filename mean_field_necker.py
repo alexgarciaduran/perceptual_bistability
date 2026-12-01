@@ -8876,14 +8876,14 @@ if __name__ == '__main__':
     # psychometric_mf_analytical(t_dur=1000000, noiselist=[0.05, 0.08, 0.1, 0.15],
     #                            j_list=np.arange(0.6, 1.3, 0.1),
     #                            b_list=np.arange(-0.2, 0.2, 5e-3))
-    calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
-                                  tol_stop=1e-30, init='line', vm3=0, init_noise=0)  # lambda -3
-    calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
-                                  tol_stop=1e-30, init='line', vm3=-2, init_noise=0)  # lambda 1
-    calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
-                                  tol_stop=1e-30, init='line', vm3=-1, init_noise=0)  # lambda 3
-    calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
-                                  tol_stop=1e-30, init='line', vm3=None, init_noise=0)  # diagonal + noise
+    # calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
+    #                               tol_stop=1e-30, init='line', vm3=0, init_noise=0)  # lambda -3
+    # calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
+    #                               tol_stop=1e-30, init='line', vm3=-2, init_noise=0)  # lambda 1
+    # calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
+    #                               tol_stop=1e-30, init='line', vm3=-1, init_noise=0)  # lambda 3
+    # calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
+    #                               tol_stop=1e-30, init='line', vm3=None, init_noise=0)  # diagonal + noise
     plot_cumulative_action_maps(j=2, b=0, noise=0.1, init_noise=0,
                                     init='line', numiters=1000,
                                     dt=5e-3)
