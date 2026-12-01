@@ -83,7 +83,7 @@ def plot_bifurcation(alphas=(0.25, 0.5, 0.75, 1.0), js=None, b=0., n=N_NEIGH,
                      name='fbp_bifurcation'):
     """Bifurcation diagram q*(J) per alpha, plus the J*(alpha) onset curve."""
     if js is None:
-        js = np.linspace(0.2, 1.3, 221)
+        js = np.linspace(0.2, 1.3, 2021)
     colors = plt.cm.viridis(np.linspace(0.1, 0.85, len(alphas)))
 
     fig, ax = plt.subplots(1, 2, figsize=(12, 4.6))
@@ -238,7 +238,7 @@ def plot_second_eig(alphas=(0.2, 0.35, 0.5, 1.0), js=None,
     ax[1].set_xlabel(r'fractional exponent $\alpha$')
     ax[1].set_ylabel('bifurcation $J$')
     ax[1].set_title(r'two-threshold diagram ($J_2\to\infty$ at $\alpha=\frac{1}{2}$)')
-    # ax[1].set_ylim(0, 2.1)
+    ax[1].set_ylim(0, 5.1)
     ax[1].legend(frameon=False)
 
     fig.tight_layout()
@@ -249,33 +249,33 @@ def plot_second_eig(alphas=(0.2, 0.35, 0.5, 1.0), js=None,
 
 
 def plot_message_spectrum(alphas=(1.0, 0.5), js=None, name='fbp_message_spectrum'):
-    """Map-eigenvalue branches vs J (left per alpha) and the H_alpha spectrum."""
+    """Map multipliers |c*mu| vs J (left per alpha) and the H_alpha spectrum."""
     if js is None:
         js = np.linspace(0.1, 1.2, 150)
 
     fig, ax = plt.subplots(1, len(alphas) + 1, figsize=(6 * (len(alphas)) + 4, 4.6))
     for col, a in enumerate(alphas):
-        mu = np.unique(np.round(np.linalg.eigvals(message_operator(a)).real, 6))
+        mu = np.unique(np.round(np.abs(np.linalg.eigvals(message_operator(a))), 6))[::-1]  # CHANGED: moduli, largest first
         fac = np.tanh(a * js) / a
         for m in mu:
-            ax[col].plot(js, fac * m, color=THEME if abs(m - (N_NEIGH - a)) < 1e-6
-                         else '0.6', lw=2.2 if abs(m - (N_NEIGH - a)) < 1e-6 else 1.2)
+            c = THEME if abs(m - mu[0]) < 1e-6 else ('C0' if abs(m - mu[1]) < 1e-6 else '0.6')  # NEW: blue = next modulus
+            ax[col].plot(js, fac * m, color=c, lw=1.2 if c == '0.6' else 2.2)
         ax[col].axhline(1, color='k', lw=0.8, ls=':')
-        ax[col].axvline(jstar_closed(a), color='C0', lw=1.2, ls='--')
-        ax[col].set_xlabel('coupling $J$'); ax[col].set_ylabel('map eigenvalue')
-        ax[col].set_title(r'$\alpha=%.2f$: Perron mode $3-\alpha$ crosses $1$' % a)
-        ax[col].set_ylim(-1.6, 1.8)
+        ax[col].axvline(jstar_closed(a), color=THEME, lw=1.2, ls='--')
+        if a / mu[1] < 1:                                                  # NEW: 2nd crossing
+            ax[col].axvline(np.arctanh(a / mu[1]) / a, color='C0', lw=1.2, ls='--')
+        ax[col].set_xlabel('coupling $J$'); ax[col].set_ylabel(r'$|$map eigenvalue$|$')  # CHANGED
+        ax[col].set_title(r'$\alpha=%.2f$: $\pm(3-\alpha)$ cross $|\cdot|=1$' % a)       # CHANGED
+        ax[col].set_ylim(0, 1.8)                                                         # CHANGED
 
     axs = ax[-1]
     for col, a in enumerate(alphas):
-        ev = np.sort(np.linalg.eigvals(message_operator(a)).real)
-        axs.plot(ev, np.full(E, col), 'o', color=plt.cm.viridis(0.2 + 0.5 * col),
+        ev = np.linalg.eigvals(message_operator(a))                        # CHANGED: keep complex
+        axs.plot(ev.real, ev.imag, 'o', color=plt.cm.viridis(0.2 + 0.5 * col),
                  ms=6, label=r'$\alpha=%.2f$' % a)
-        axs.plot(N_NEIGH - a, col, 'o', color=THEME, ms=9, zorder=5)
-    axs.set_yticks(range(len(alphas)))
-    axs.set_yticklabels([r'$\alpha=%.2f$' % a for a in alphas])
-    axs.set_xlabel(r'spectrum of $H_\alpha$')
-    axs.set_title(r'message-operator spectrum (Perron $=3-\alpha$)')
+    axs.axhline(0, color='k', lw=0.5); axs.axvline(0, color='k', lw=0.5)  # CHANGED
+    axs.set_xlabel(r'Re $\mu$'); axs.set_ylabel(r'Im $\mu$')               # CHANGED
+    axs.set_title(r'spectrum of $H_\alpha$'); axs.legend(frameon=False)    # CHANGED
 
     fig.tight_layout()
     for ext in ('png', 'pdf'):
@@ -418,43 +418,47 @@ def plot_transition(j=2.0, alpha=1.0, b=0., name='fbp_transition'):
     return fig
 
 
-def plot_flow_spectrum(alpha=1.0, js=None, name='fbp_flow_spectrum'):
-    """MF vs FBP flow-Jacobian spectra over J, crossing the zero stability line.
+def plot_message_spectrum(alphas=(1.0, 0.5), js=None, name='fbp_message_spectrum'):
+    """Map vs flow at the symmetric FP, per alpha, and the H_alpha spectrum.
 
-    MF: eigenvalues J*lambda - 1 of J*theta - I at the center (lambda in
-    spec(theta)). FBP: eigenvalues (tanh(aJ)/a)*mu - 1 of the flow dM/dt=F(M)-M
-    at the symmetric FP (mu in spec(H_alpha)). MF faces cross at J=1; the FBP
-    analog is pushed past J=2, so inside [0,2] only the percept mode crosses."""
+    Same eigenvalues nu = (tanh(alpha J)/alpha)*mu for both; different criteria:
+    map m <- F(m) unstable if |nu| > 1 (solid), flow dm/dt = F(m) - m unstable
+    if Re nu > 1 (dashed), i.e. flow eigenvalue Re nu - 1 > 0. Purple: percept.
+    Blue: next mode to cross (map: next |mu|; flow: next Re mu)."""
     if js is None:
-        js = np.linspace(0., 2., 300)
-    lam = np.linalg.eigvals(at.THETA).real
-    mu = np.linalg.eigvals(message_operator(alpha)).real
+        js = np.linspace(0.1, 1.2, 150)
 
-    fig, ax = plt.subplots(1, 2, figsize=(12, 4.8), sharey=True)
-    for l in np.unique(np.round(lam, 6)):
-        lead = abs(l - N_NEIGH) < 1e-6 or abs(l - 1) < 1e-6
-        ax[0].plot(js, js * l - 1, color=THEME if abs(l - N_NEIGH) < 1e-6 else
-                   ('C0' if abs(l - 1) < 1e-6 else '0.6'), lw=2.2 if lead else 1.2)
-    for j0, lab in [(1 / 3, '1/3'), (1., '1')]:
-        ax[0].axvline(j0, color='k', lw=0.6, ls='--')
-        ax[0].text(j0 + 0.02, 1.6, '$J=%s$' % lab, fontsize=12)
-    ax[0].set_title(r'MF: $J\lambda-1$,  $\lambda\in$spec$(\theta)$')
+    fig, ax = plt.subplots(1, len(alphas) + 1, figsize=(6 * (len(alphas)) + 4, 4.6))
+    for col, a in enumerate(alphas):
+        ev = np.linalg.eigvals(message_operator(a))                                  # NEW
+        mu = np.unique(np.round(np.abs(ev), 6))[::-1]                                # CHANGED: moduli (map)
+        mu_re = np.unique(np.round(ev.real, 6))[::-1]                                # NEW: real parts (flow)
+        fac = np.tanh(a * js) / a
+        for m in mu:                                                                 # map: solid
+            c = THEME if abs(m - mu[0]) < 1e-6 else ('C0' if abs(m - mu[1]) < 1e-6 else '0.6')
+            ax[col].plot(js, fac * m, color=c, lw=1.2 if c == '0.6' else 2.2)
+        for m in mu_re:                                                              # NEW: flow: dashed
+            c = THEME if abs(m - mu_re[0]) < 1e-6 else ('C0' if abs(m - mu_re[1]) < 1e-6 else '0.6')
+            ax[col].plot(js, fac * m, color=c, lw=1.0 if c == '0.6' else 1.8, ls='--')
+        ax[col].axhline(1, color='k', lw=0.8, ls=':')
+        ax[col].axvline(jstar_closed(a), color=THEME, lw=1.2, ls=':')
+        if a / mu[1] < 1:                                                            # map 2nd crossing
+            ax[col].plot(np.arctanh(a / mu[1]) / a, 1, 'o', color='C0', ms=7, zorder=5)
+        if np.isfinite(second_crossing(a)):                                          # NEW: flow 2nd crossing
+            ax[col].plot(second_crossing(a), 1, 's', color='C0', ms=7, mfc='w', zorder=5)
+        ax[col].set_xlabel('coupling $J$')
+        ax[col].set_ylabel(r'$|\nu|$ map (solid), Re$\,\nu$ flow (dashed)')         # CHANGED
+        ax[col].set_title(r'$\alpha=%.2f$: unstable above 1' % a)                    # CHANGED
+        ax[col].set_ylim(-2, 1.8)                                                    # CHANGED
 
-    fac = np.tanh(alpha * js) / alpha
-    for m in np.unique(np.round(mu, 6)):
-        lead = abs(m - (N_NEIGH - alpha)) < 1e-6
-        ax[1].plot(js, fac * m - 1, color=THEME if lead else
-                   ('C0' if abs(m - 1) < 1e-6 else '0.6'), lw=2.2 if lead else 1.2)
-    ax[1].axvline(jstar_closed(alpha), color='k', lw=0.6, ls='--')
-    ax[1].text(jstar_closed(alpha) + 0.02, 1.6, r'$J^*=%.3f$' % jstar_closed(alpha),
-               fontsize=12)
-    ax[1].set_title(r'FBP ($\alpha=%.1f$): $\frac{\tanh\alpha J}{\alpha}\mu-1$,'
-                    r'  $\mu\in$spec$(H_\alpha)$' % alpha)
-
-    for a in ax:
-        a.axhline(0, color='k', lw=0.9, ls=':')
-        a.set_xlabel('coupling $J$'); a.set_xlim(0, 2); a.set_ylim(-2.2, 1.9)
-    ax[0].set_ylabel('flow eigenvalue (real part)')
+    axs = ax[-1]
+    for col, a in enumerate(alphas):
+        ev = np.linalg.eigvals(message_operator(a))                                  # CHANGED: keep complex
+        axs.plot(ev.real, ev.imag, 'o', color=plt.cm.viridis(0.2 + 0.5 * col),
+                 ms=6, label=r'$\alpha=%.2f$' % a)
+    axs.axhline(0, color='k', lw=0.5); axs.axvline(0, color='k', lw=0.5)             # CHANGED
+    axs.set_xlabel(r'Re $\mu$'); axs.set_ylabel(r'Im $\mu$')                          # CHANGED
+    axs.set_title(r'spectrum of $H_\alpha$'); axs.legend(frameon=False)               # CHANGED
 
     fig.tight_layout()
     for ext in ('png', 'pdf'):
@@ -623,13 +627,12 @@ if __name__ == '__main__':
     plot_flow_spectrum(alpha=0.1)
     plot_flow_spectrum(alpha=1)
     plot_flow_spectrum(alpha=2)
-    # plot_flow_spectrum(alpha=0.01)
-    plot_transition()
-    plot_second_eig(alphas=(0.2, 0.35, 0.5, 1.0), js=None,
-                        name='fbp_second_eig')
+    # plot_transition()
+    # plot_second_eig(alphas=(0.2, 0.35, 0.5, 1.0), js=None,
+    #                     name='fbp_second_eig')
     # plt.show()
     g=(np.linspace(0.2,8,101), np.linspace(0.2,8,101),
-       (0.1, 0.2, 0.25, 0.4, 0.5, 1.0, 1.2))
+       (0.1, 0.2, 0.4, 0.5, 1.0, 1.2))
     # g is j for mf, j for FBP and alphas for FBP
     # accumulate_fp_counts(*g, nrand=10_000, seed=0, reset=False)
     plot_fp_count(*g)
