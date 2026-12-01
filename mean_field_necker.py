@@ -4476,6 +4476,7 @@ def get_path_between(x, j, b, noise, theta, steps=1000, step_size=1e-1, dt=1,
         action_vals.append(lag.item())
         if i % 100_000 == 0:
             tqdm.write(f" Action {lag.item(): .1f}")
+    print('Minimum action: ' + str(lag.item()))
     return t, x, np.stack(xs), action_vals
 
 

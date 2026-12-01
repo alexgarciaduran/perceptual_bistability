@@ -1321,6 +1321,7 @@ def cached_map(j, seed='lam-3', recompute=False, theta=THETA, optimizer='adam'):
             steps, step_size, tol = 60000, 3e-3, -1
         else:
             steps, step_size, tol = 400000, 1e-5, 1e-30
+        print(seed)
         _, x, _, _, _ = mf.minimum_action_path(j, 0, 0.1, theta.astype(int), numiters=500,
                                                dt=5e-3, steps=steps, tol_stop=tol,
                                                init='line', eig_dir=eig, init_noise=0,
@@ -1579,20 +1580,20 @@ def plot_transitions(j_list=(0.6, 1.3), b=0, theta=THETA, recompute=False):
 
 if __name__ == '__main__':
     # plot_transitions(j_list=(0.6, 1.3))
-    plot_eigen_traces(j=1.2, theta=THETA, n_show=80, smooth_mf=21)
-    plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
+    # plot_eigen_traces(j=1.2, theta=THETA, n_show=80, smooth_mf=21)
+    # plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
     # plot_nucleation_grid(js=(1.7, 2.0, 2.5, 3.0), face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA)
     # plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
-    # plot_everything(j=1.2)
-    # plot_everything(j=0.6, field_action='energy')
+    plot_everything(j=1.2)
+    plot_everything(j=0.6, field_action='energy')
     # plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP')
     # plot_variance_envelope()
     # plot_peak_projection_vs_J()
-    plot_n_fixed_points()
-    plot_nucleation_eigengrid(0.8, with_sim=True)
-    plot_nucleation_eigengrid(1.2, with_sim=True)
-    j = 2
-    plot_cost_comparison(j, cost='energy', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
-                             recompute=False, with_sim=True)
-    plot_cost_comparison(j, cost='action', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
-                             recompute=False, with_sim=True)
+    # plot_n_fixed_points()
+    # plot_nucleation_eigengrid(0.8, with_sim=True)
+    # plot_nucleation_eigengrid(1.2, with_sim=True)
+    # j = 2
+    # plot_cost_comparison(j, cost='energy', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
+    #                           recompute=False, with_sim=True)
+    # plot_cost_comparison(j, cost='action', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
+    #                           recompute=False, with_sim=True)
