@@ -1355,22 +1355,59 @@ def diagonal_map(j, b=0, theta=THETA, numiters=500, dt=5e-3, noise=0.1):
     return np.repeat(2 * q[:, None] - 1, n, axis=1)
 
 
+def bent_map(j, b=0, theta=THETA, numiters=500, dt=5e-3, noise=0.1, eps=0.3):
+    """
+    Converged lambda=-3 MAP, as mean spin (numiters, n).
+
+    Seeds the diagonal MAP with a lambda=-3 sin-bump and runs L-BFGS on the two
+    sublattice profiles (x_A, x_B); the bipartite plane is flow-invariant, so this
+    is exact. Below the path-space pitchfork it relaxes back to the diagonal.
+    """
+    import mean_field_necker as mf
+    import torch
+    th = torch.tensor(theta * 1., dtype=torch.float64)
+    w, v = np.linalg.eigh(theta * 1.)
+    sub = v[:, 0] > 0                                # sublattice A of the bipartite split
+    sub_t = torch.tensor(sub)
+    q = (diagonal_map(j, b, theta, numiters, dt, noise)[:, 0] + 1) / 2
+    bump = eps * np.abs(v[0, 0]) * np.sin(np.pi * np.linspace(0, 1, numiters))
+    ends = torch.tensor(q[[0, -1]], dtype=torch.float64)
+    def fun(y):
+        y = torch.tensor(y, requires_grad=True)
+        xa = torch.cat([ends[:1], y[:numiters - 2], ends[1:]])
+        xb = torch.cat([ends[:1], y[numiters - 2:], ends[1:]])
+        s = mf.action(torch.where(sub_t[None], xa[:, None], xb[:, None]), j, b, noise, th, dt=dt)
+        s.backward()
+        return s.item(), y.grad.numpy()
+    res = minimize(fun, np.concatenate([(q + bump)[1:-1], (q - bump)[1:-1]]), jac=True,
+                   method='L-BFGS-B', options=dict(maxiter=50000, ftol=1e-16, gtol=1e-11))
+    xa = np.concatenate([q[:1], res.x[:numiters - 2], q[-1:]])
+    xb = np.concatenate([q[:1], res.x[numiters - 2:], q[-1:]])
+    return 2 * np.where(sub[None], xa[:, None], xb[:, None]) - 1
+
+
 def plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiters=500,
                         dt=5e-3, noise=0.1):
     """
-    Path-space stability of the diagonal MAP vs J.
+    Path-space stability vs J of the diagonal MAP (left) and of the re-optimized
+    lambda=-3 MAP (right).
 
-    Lowest eigenvalue of the action Hessian w.r.t. bends a(t)*v, one block per
-    eigenvector v of theta (lambda=-3, 1, -1); by symmetry the blocks decouple.
+    Left: lowest eigenvalue of the action Hessian w.r.t. bends a(t)*v, one block
+    per eigenvector v of theta (lambda=-3, 1, -1); by symmetry the blocks decouple.
     Negative -> the diagonal is an action saddle and the MAP bends into v.
+    Right: full (all nodes) Hessian at bent_map(j); per eigenmode group, the lowest
+    eigenvalue whose eigenvector that group dominates. All positive -> minimum.
     """
     import mean_field_necker as mf
     import torch
     os.makedirs(SV_FOLDER, exist_ok=True)
+    n = theta.shape[0]
     th = torch.tensor(theta * 1., dtype=torch.float64)
     w, v = np.linalg.eigh(theta * 1.)                # ascending: [:,0]=lam-3, [:,1]=lam-1, [:,-2]=lam1
     blocks = {-3: v[:, 0], 1: v[:, -2], -1: v[:, 1]}  # any vector of a degenerate block gives the same Hessian
     eigs = {k: [] for k in blocks}
+    eigs_ref = {k: [] for k in (3, -3, 1, -1)}
+    grads, bends = [], []
     zero = torch.zeros(1, dtype=torch.float64)
     for j in tqdm(js):
         d = torch.tensor((diagonal_map(j, b, theta, numiters, dt, noise)[:, 0] + 1) / 2)
@@ -1381,21 +1418,42 @@ def plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiter
                 return mf.action(d[:, None] + a[:, None] * vt[None], j, b, noise, th, dt=dt)
             h = torch.autograd.functional.hessian(s_bend, torch.zeros(numiters - 2, dtype=torch.float64))
             eigs[k].append(np.linalg.eigvalsh(h.numpy())[0])
-    colors = {-3: 'firebrick', 1: 'royalblue', -1: 'seagreen'}
-    fig, ax = plt.subplots(figsize=(6, 4.5))
-    ax.spines['right'].set_visible(False)
-    ax.spines['top'].set_visible(False)
+        # bent path: off the diagonal the blocks mix, so full Hessian
+        m_bent = bent_map(j, b, theta, numiters, dt, noise)
+        bends.append(np.abs(m_bent @ v[:, 0]).max())
+        q_ref = torch.tensor((m_bent + 1) / 2)
+        x_ref = q_ref[1:-1].reshape(-1)
+        def s_full(x):
+            return mf.action(torch.cat([q_ref[:1], x.reshape(-1, n), q_ref[-1:]]), j, b, noise, th, dt=dt)
+        x = x_ref.clone().requires_grad_(True)
+        grads.append(torch.autograd.grad(s_full(x), x)[0].norm().item())
+        h = torch.autograd.functional.hessian(s_full, x_ref, vectorize=True).numpy()
+        ev, evec = np.linalg.eigh(h)
+        wts = ((evec.reshape(-1, n, len(ev)).transpose(0, 2, 1) @ v) ** 2).sum(0)   # (n_eig, n)
+        mode = np.round(w[np.argmax(wts, 1)]).astype(int)
+        for k in eigs_ref:
+            eigs_ref[k].append(ev[mode == k].min())
+    for j, bd, g, e in zip(js, bends, grads, eigs_ref[-3]):
+        print('J={:.2f}  bend={:.3f}  |grad S|={:.1e}  lowest lam-3 eig={:.3f}'.format(j, bd, g, e))
+    colors = {3: 'gray', -3: 'firebrick', 1: 'royalblue', -1: 'seagreen'}
+    fig, ax = plt.subplots(ncols=2, figsize=(12, 4.5), sharey=True)
+    for a in ax:
+        a.spines['right'].set_visible(False)
+        a.spines['top'].set_visible(False)
+        a.axhline(0, color='gray', ls='--', alpha=0.6)
+        a.set_xlabel('J')
     for k in blocks:
-        ax.plot(js, eigs[k], color=colors[k], lw=2.5, label=r'$\lambda={}$'.format(k))
-    ax.axhline(0, color='gray', ls='--', alpha=0.6)
-    ax.set_xlabel('J')
-    ax.set_ylabel('lowest Hessian eigenvalue')
-    ax.set_title('Diagonal MAP stability, T = {}'.format(numiters * dt))
-    ax.legend(frameon=False)
+        ax[0].plot(js, eigs[k], color=colors[k], lw=2.5, label=r'$\lambda={}$'.format(k))
+    for k in eigs_ref:
+        ax[1].plot(js, eigs_ref[k], color=colors[k], lw=2.5, label=r'$\lambda={}$'.format(k))
+    ax[0].set_ylabel('lowest Hessian eigenvalue')
+    ax[0].set_title('Diagonal MAP, T = {}'.format(numiters * dt))
+    ax[1].set_title(r'Re-optimized $\lambda$=-3 MAP')
+    ax[1].legend(frameon=False)
     fig.tight_layout()
     fig.savefig(SV_FOLDER + 'fig_path_stability_T{}.png'.format(numiters * dt), dpi=400, bbox_inches='tight')
     fig.savefig(SV_FOLDER + 'fig_path_stability_T{}.pdf'.format(numiters * dt), dpi=400, bbox_inches='tight')
-    return js, eigs
+    return js, eigs, eigs_ref, bends
 
 
 def energy_density(m, theta=THETA):
@@ -1652,8 +1710,8 @@ if __name__ == '__main__':
     # plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
     # plot_nucleation_grid(js=(1.7, 2.0, 2.5, 3.0), face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA)
     # plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
-    plot_everything(j=1.2)
-    plot_everything(j=0.6, field_action='energy')
+    # plot_everything(j=1.2)
+    # plot_everything(j=0.6, field_action='energy')
     # plot_path_stability(js=np.arange(0.4, 2.01, 0.05), numiters=500)
     # plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP')
     # plot_variance_envelope()
@@ -1666,3 +1724,5 @@ if __name__ == '__main__':
     #                           recompute=False, with_sim=True)
     # plot_cost_comparison(j, cost='action', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
     #                           recompute=False, with_sim=True)
+    plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiters=500,
+                        dt=5e-3, noise=0.1)
