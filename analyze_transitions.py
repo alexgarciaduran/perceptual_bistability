@@ -11,7 +11,7 @@ import matplotlib as mpl
 import itertools
 import os
 import gibbs_necker as gn
-from scipy.optimize import fsolve
+from scipy.optimize import fsolve, minimize
 from joblib import Parallel, delayed
 from numba import njit
 from tqdm import tqdm
@@ -1330,6 +1330,74 @@ def cached_map(j, seed='lam-3', recompute=False, theta=THETA, optimizer='adam'):
     return cached('map_{}_{}_j{}'.format(seed, optimizer, j), fn, recompute)
 
 
+def diagonal_map(j, b=0, theta=THETA, numiters=500, dt=5e-3, noise=0.1):
+    """
+    Converged diagonal MAP (all nodes equal), as mean spin (numiters, n).
+
+    L-BFGS on the scalar profile, same action as cached_map. The diagonal is
+    flow-invariant, so this is the symmetric stationary path of the 8D action.
+    """
+    import mean_field_necker as mf
+    import torch
+    n = theta.shape[0]
+    th = torch.tensor(theta * 1., dtype=torch.float64)
+    x1, x2, _ = mf.get_unst_and_stab_fp(j, b)
+    ends = torch.tensor([x1, x2], dtype=torch.float64)
+    def fun(d):
+        d = torch.tensor(d, requires_grad=True)
+        q = torch.cat([ends[:1], d, ends[1:]])
+        s = mf.action(q[:, None].repeat(1, n), j, b, noise, th, dt=dt)
+        s.backward()
+        return s.item(), d.grad.numpy()
+    res = minimize(fun, np.linspace(x1, x2, numiters)[1:-1], jac=True, method='L-BFGS-B',
+                   options=dict(maxiter=20000, ftol=1e-15, gtol=1e-10))
+    q = np.concatenate([[x1], res.x, [x2]])
+    return np.repeat(2 * q[:, None] - 1, n, axis=1)
+
+
+def plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiters=500,
+                        dt=5e-3, noise=0.1):
+    """
+    Path-space stability of the diagonal MAP vs J.
+
+    Lowest eigenvalue of the action Hessian w.r.t. bends a(t)*v, one block per
+    eigenvector v of theta (lambda=-3, 1, -1); by symmetry the blocks decouple.
+    Negative -> the diagonal is an action saddle and the MAP bends into v.
+    """
+    import mean_field_necker as mf
+    import torch
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    th = torch.tensor(theta * 1., dtype=torch.float64)
+    w, v = np.linalg.eigh(theta * 1.)                # ascending: [:,0]=lam-3, [:,1]=lam-1, [:,-2]=lam1
+    blocks = {-3: v[:, 0], 1: v[:, -2], -1: v[:, 1]}  # any vector of a degenerate block gives the same Hessian
+    eigs = {k: [] for k in blocks}
+    zero = torch.zeros(1, dtype=torch.float64)
+    for j in tqdm(js):
+        d = torch.tensor((diagonal_map(j, b, theta, numiters, dt, noise)[:, 0] + 1) / 2)
+        for k, vk in blocks.items():
+            vt = torch.tensor(vk)
+            def s_bend(a):
+                a = torch.cat([zero, a, zero])           # endpoints stay at the wells
+                return mf.action(d[:, None] + a[:, None] * vt[None], j, b, noise, th, dt=dt)
+            h = torch.autograd.functional.hessian(s_bend, torch.zeros(numiters - 2, dtype=torch.float64))
+            eigs[k].append(np.linalg.eigvalsh(h.numpy())[0])
+    colors = {-3: 'firebrick', 1: 'royalblue', -1: 'seagreen'}
+    fig, ax = plt.subplots(figsize=(6, 4.5))
+    ax.spines['right'].set_visible(False)
+    ax.spines['top'].set_visible(False)
+    for k in blocks:
+        ax.plot(js, eigs[k], color=colors[k], lw=2.5, label=r'$\lambda={}$'.format(k))
+    ax.axhline(0, color='gray', ls='--', alpha=0.6)
+    ax.set_xlabel('J')
+    ax.set_ylabel('lowest Hessian eigenvalue')
+    ax.set_title('Diagonal MAP stability, T = {}'.format(numiters * dt))
+    ax.legend(frameon=False)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_path_stability_T{}.png'.format(numiters * dt), dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_path_stability_T{}.pdf'.format(numiters * dt), dpi=400, bbox_inches='tight')
+    return js, eigs
+
+
 def energy_density(m, theta=THETA):
     """Naive mean-field energy -0.5 m^T theta m at each point of a mean-spin path."""
     return -0.5 * np.einsum('ti,ij,tj->t', m, theta, m)
@@ -1586,6 +1654,7 @@ if __name__ == '__main__':
     # plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
     plot_everything(j=1.2)
     plot_everything(j=0.6, field_action='energy')
+    # plot_path_stability(js=np.arange(0.4, 2.01, 0.05), numiters=500)
     # plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP')
     # plot_variance_envelope()
     # plot_peak_projection_vs_J()
