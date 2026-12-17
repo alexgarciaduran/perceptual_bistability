@@ -444,7 +444,7 @@ def bin_metric(windows, theta, v_face, metric='F', edges=np.linspace(-1, 1, 21))
 
 def smooth_time(windows, k=51):
     """Moving average along time (axis 1) of a window stack, per node."""
-    if k <= 1 or not len(windows):
+    if k is None or k <= 1 or not len(windows):
         return windows
     ker = np.ones(k) / k
     out = np.empty_like(windows)
@@ -1112,6 +1112,7 @@ def plot_everything(j, theta=THETA, recompute=False,
     # averaged sims on the action-landscape eigengrid (drift background)
     plot_eigengrid(mapm3, [sim_aln], j, theta=theta, name='MAPsim', background='drift')
     plot_eigengrid(mep, [sim_aln], j, theta=theta, name='MEPsim', background='drift')
+    plot_eigengrid(-mapm3_n, win, j, theta=theta, name='MAPsim', background='drift', unsigned=True)   # sign flip -> 0->1 escape
     # detailed per-path views and overlays
     plot_path_analysis(mapm3, j, name='MAP', theta=theta)
     plot_path_analysis(mep, j, name='MEP', theta=theta)
@@ -1154,22 +1155,52 @@ def mean_aligned_switch(windows, theta=THETA):
     return np.mean(Ps, axis=0) @ V.T                  # back to node space
 
 
-def plot_eigengrid(path, sims, j, b=0, theta=THETA, name='MAP', background='flow', ngrid=40):
+def plot_eigengrid(path, sims, j, b=0, theta=THETA, name='MAP', background='flow', ngrid=40,
+                   unsigned=False, dt_path=5e-3, dt_sim=0.2):
     """
     Grid of eigenvalue-pair projections (lambda=3,1,-1,-3). Each off-diagonal
     cell shows the deterministic `path` (red) and the simulated switches `sims`
     (gray) over a background that is either the flow field (background='flow')
     or the squared-drift landscape (background='drift'). Diagonal cells show
     each mode vs path index.
+
+    unsigned=True: lambda=3 stays signed (order parameter), the transverse groups
+    become norms (lambda=+-1 over their 3 vectors, |lambda=-3|), so nothing needs
+    sign alignment. `sims` are then the raw switch windows (n_sw, T, n), binned by
+    mu: mu<0 from before the crossing (escape), mu>0 after (arrival). `path` must
+    run 0 -> 1. Diagonal cells show each group vs mu (dashed = mirror image), and
+    the lambda=3 cell the time spent per unit mu (dt_path, dt_sim in tau units).
     """
     os.makedirs(SV_FOLDER, exist_ok=True)
+    n = theta.shape[0]
     evals, evecs = np.linalg.eigh(theta * 1.0)
     o = np.argsort(-evals); evals, evecs = evals[o], evecs[:, o]
     reps = [0, 1, 4, 7]
+    groups = [[0], [1, 2, 3], [4, 5, 6], [7]]
     labs = [int(round(evals[r])) for r in reps]
     rng = {3: 2.9, 1: 1.6, -1: 1.6, -3: 1.6}
-    proj = path @ evecs
-    simproj = [s @ evecs for s in sims]
+    def coords(m):
+        p = m @ evecs
+        if not unsigned:
+            return p[:, reps]
+        return np.column_stack([p[:, 0]] + [np.linalg.norm(p[:, g], axis=1) for g in groups[1:]])
+    proj = coords(path)
+    if unsigned:
+        edges = np.linspace(-1, 1, 41); cen = (edges[1:] + edges[:-1]) / 2; dmu = edges[1] - edges[0]
+        half = sims.shape[1] // 2
+        m_esc, m_arr = sims[:, :half].reshape(-1, n), sims[:, half:].reshape(-1, n)
+        simc, dwell = np.full((len(cen), 4), np.nan), np.full(len(cen), np.nan)
+        for i, x in enumerate(cen):
+            m = m_esc if x < 0 else m_arr                    # escape before the crossing, arrival after
+            sel = np.abs(m.mean(1) - x) < dmu / 2
+            if sel.sum() >= 20:
+                simc[i] = coords(m[sel]).mean(0)
+                dwell[i] = sel.sum() * dt_sim / len(sims) / dmu
+        dwell_p = np.histogram(path.mean(1), edges)[0] * dt_path / dmu
+        dwell_p[dwell_p == 0] = np.nan
+        simproj = [simc]
+    else:
+        simproj = [coords(s) for s in sims]
     scol = 'white' if background == 'drift' else 'gray'
     fig, ax = plt.subplots(4, 4, figsize=(15, 15))
     # precompute the drift backgrounds so every cell shares one colour scale
@@ -1197,10 +1228,23 @@ def plot_eigengrid(path, sims, j, b=0, theta=THETA, name='MAP', background='flow
             axc = ax[a, c]
             axc.spines['right'].set_visible(False); axc.spines['top'].set_visible(False)
             vx, vy = evecs[:, reps[c]], evecs[:, reps[a]]
+            if a == c and unsigned:
+                if a == 0:                                   # lambda=3 cell: time spent per unit mu
+                    axc.semilogy(cen, dwell, color='gray', lw=1.8)
+                    axc.semilogy(-cen, dwell, color='gray', ls='--', alpha=0.6)
+                    axc.semilogy(cen, dwell_p, color='firebrick', lw=2)
+                    axc.set_ylabel(r'time per unit $\mu$ ($\tau$)')
+                else:
+                    axc.plot(cen, simc[:, a], color='gray', lw=1.8)
+                    axc.plot(-cen, simc[:, a], color='gray', ls='--', alpha=0.6)
+                    axc.plot(path.mean(1), proj[:, a], color='firebrick', lw=2)
+                    axc.set_ylabel(r'$\|\lambda={}\|$'.format(labs[a]))
+                axc.set_xlabel(r'$\mu$ (escape < 0 < arrival)')
+                continue
             if a == c:
-                axc.plot(np.arange(len(path)), proj[:, reps[a]], color='firebrick', lw=2)
+                axc.plot(np.arange(len(path)), proj[:, a], color='firebrick', lw=2)
                 for sp in simproj:
-                    axc.plot(np.linspace(0, len(path), len(sp)), sp[:, reps[a]], color='gray', alpha=0.9, lw=1.8)
+                    axc.plot(np.linspace(0, len(path), len(sp)), sp[:, a], color='gray', alpha=0.9, lw=1.8)
                 axc.set_xlabel('path'); axc.set_ylabel(r'$\lambda={}$'.format(labs[a]))
                 continue
             XX, YY, Z = bg[(a, c)]
@@ -1217,14 +1261,21 @@ def plot_eigengrid(path, sims, j, b=0, theta=THETA, name='MAP', background='flow
                         U[p, q] = (2 * f) @ vx; W[p, q] = (2 * f) @ vy
                 axc.quiver(qX, qY, U, W, color='lightgray', alpha=0.7)
             for sp in simproj:
-                axc.plot(sp[:, reps[c]], sp[:, reps[a]], color=scol, alpha=0.9, lw=1.8)
-            axc.plot(proj[:, reps[c]], proj[:, reps[a]], color='firebrick', lw=2)
+                axc.plot(sp[:, c], sp[:, a], color=scol, alpha=0.9, lw=1.8)
+            axc.plot(proj[:, c], proj[:, a], color='firebrick', lw=2)
+            if unsigned:                                     # norms: drift is mirror-symmetric, show y >= 0
+                if c != 0:
+                    axc.set_xlim(0, rng[labs[c]])
+                if a != 0:
+                    axc.set_ylim(0, rng[labs[a]])
             axc.set_xlabel(r'$\lambda={}$'.format(labs[c])); axc.set_ylabel(r'$\lambda={}$'.format(labs[a]))
-    fig.suptitle('{} on {} grid (red=path, gray=avg sim), J={}'.format(name, background, j), y=1.0)
+    tag = 'unsigned' if unsigned else 'signed'
+    fig.suptitle('{} on {} grid, {} (red=path, gray=sims), J={}'.format(name, background, tag, j), y=1.0)
     fig.tight_layout()
     if im is not None:
         fig.colorbar(im, ax=ax, shrink=0.6, pad=0.02, label=r'drift $|2f|^2$')
-    fig.savefig(SV_FOLDER + 'fig_eigengrid_{}_{}_j{}.png'.format(name, background, j), dpi=300, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_eigengrid_{}_{}{}_j{}.png'.format(name, background, '_unsigned' * unsigned, j),
+                dpi=300, bbox_inches='tight')
     return fig
 
 
@@ -1386,8 +1437,51 @@ def bent_map(j, b=0, theta=THETA, numiters=500, dt=5e-3, noise=0.1, eps=0.3):
     return 2 * np.where(sub[None], xa[:, None], xb[:, None]) - 1
 
 
+def diagonal_bend_eig(j, v, b=0, theta=THETA, numiters=500, dt=5e-3, noise=0.1):
+    """Lowest eigenvalue of the action Hessian at the diagonal MAP w.r.t. bends a(t)*v."""
+    import mean_field_necker as mf
+    import torch
+    th = torch.tensor(theta * 1., dtype=torch.float64)
+    d = torch.tensor((diagonal_map(j, b, theta, numiters, dt, noise)[:, 0] + 1) / 2)
+    vt, zero = torch.tensor(v), torch.zeros(1, dtype=torch.float64)
+    def s_bend(a):
+        a = torch.cat([zero, a, zero])                   # endpoints stay at the wells
+        return mf.action(d[:, None] + a[:, None] * vt[None], j, b, noise, th, dt=dt)
+    h = torch.autograd.functional.hessian(s_bend, torch.zeros(numiters - 2, dtype=torch.float64))
+    return np.linalg.eigvalsh(h.numpy())[0]
+
+
+def path_hessian_eigs(m, j, b=0, theta=THETA, dt=5e-3, noise=0.1):
+    """
+    Full (all nodes) action Hessian at a mean-spin path m (numiters, n). Returns, per
+    eigenmode group (lambda=3,-3,1,-1), the lowest eigenvalue whose eigenvector that
+    group dominates, and |grad S| (~0 only if m is a stationary path).
+    """
+    import mean_field_necker as mf
+    import torch
+    n = theta.shape[0]
+    th = torch.tensor(theta * 1., dtype=torch.float64)
+    w, v = np.linalg.eigh(theta * 1.)
+    q = torch.tensor((m + 1) / 2, dtype=torch.float64)
+    def s_full(x):
+        return mf.action(torch.cat([q[:1], x.reshape(-1, n), q[-1:]]), j, b, noise, th, dt=dt)
+    x = q[1:-1].reshape(-1).clone().requires_grad_(True)
+    grad = torch.autograd.grad(s_full(x), x)[0].norm().item()
+    h = torch.autograd.functional.hessian(s_full, q[1:-1].reshape(-1), vectorize=True).numpy()
+    ev, evec = np.linalg.eigh(h)
+    wts = ((evec.reshape(-1, n, len(ev)).transpose(0, 2, 1) @ v) ** 2).sum(0)   # (n_eig, n)
+    mode = np.round(w[np.argmax(wts, 1)]).astype(int)
+    return {k: ev[mode == k].min() for k in (3, -3, 1, -1)}, grad
+
+
+def cached_bent_map(j, numiters=500, theta=THETA, recompute=False):
+    """bent_map (lambda=-3 MAP, mean spin), saved to / loaded from DATA_FOLDER."""
+    return cached('bentmap_j{}_n{}'.format(j, numiters),
+                  lambda: bent_map(j, theta=theta, numiters=numiters), recompute)
+
+
 def plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiters=500,
-                        dt=5e-3, noise=0.1):
+                        dt=5e-3, noise=0.1, recompute=False):
     """
     Path-space stability vs J of the diagonal MAP (left) and of the re-optimized
     lambda=-3 MAP (right).
@@ -1395,46 +1489,20 @@ def plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiter
     Left: lowest eigenvalue of the action Hessian w.r.t. bends a(t)*v, one block
     per eigenvector v of theta (lambda=-3, 1, -1); by symmetry the blocks decouple.
     Negative -> the diagonal is an action saddle and the MAP bends into v.
-    Right: full (all nodes) Hessian at bent_map(j); per eigenmode group, the lowest
-    eigenvalue whose eigenvector that group dominates. All positive -> minimum.
+    Right: full (all nodes) Hessian at the lambda=-3 MAP; per eigenmode group, the
+    lowest eigenvalue whose eigenvector that group dominates. All positive -> minimum.
     """
-    import mean_field_necker as mf
-    import torch
     os.makedirs(SV_FOLDER, exist_ok=True)
-    n = theta.shape[0]
-    th = torch.tensor(theta * 1., dtype=torch.float64)
     w, v = np.linalg.eigh(theta * 1.)                # ascending: [:,0]=lam-3, [:,1]=lam-1, [:,-2]=lam1
     blocks = {-3: v[:, 0], 1: v[:, -2], -1: v[:, 1]}  # any vector of a degenerate block gives the same Hessian
     eigs = {k: [] for k in blocks}
     eigs_ref = {k: [] for k in (3, -3, 1, -1)}
-    grads, bends = [], []
-    zero = torch.zeros(1, dtype=torch.float64)
     for j in tqdm(js):
-        d = torch.tensor((diagonal_map(j, b, theta, numiters, dt, noise)[:, 0] + 1) / 2)
         for k, vk in blocks.items():
-            vt = torch.tensor(vk)
-            def s_bend(a):
-                a = torch.cat([zero, a, zero])           # endpoints stay at the wells
-                return mf.action(d[:, None] + a[:, None] * vt[None], j, b, noise, th, dt=dt)
-            h = torch.autograd.functional.hessian(s_bend, torch.zeros(numiters - 2, dtype=torch.float64))
-            eigs[k].append(np.linalg.eigvalsh(h.numpy())[0])
-        # bent path: off the diagonal the blocks mix, so full Hessian
-        m_bent = bent_map(j, b, theta, numiters, dt, noise)
-        bends.append(np.abs(m_bent @ v[:, 0]).max())
-        q_ref = torch.tensor((m_bent + 1) / 2)
-        x_ref = q_ref[1:-1].reshape(-1)
-        def s_full(x):
-            return mf.action(torch.cat([q_ref[:1], x.reshape(-1, n), q_ref[-1:]]), j, b, noise, th, dt=dt)
-        x = x_ref.clone().requires_grad_(True)
-        grads.append(torch.autograd.grad(s_full(x), x)[0].norm().item())
-        h = torch.autograd.functional.hessian(s_full, x_ref, vectorize=True).numpy()
-        ev, evec = np.linalg.eigh(h)
-        wts = ((evec.reshape(-1, n, len(ev)).transpose(0, 2, 1) @ v) ** 2).sum(0)   # (n_eig, n)
-        mode = np.round(w[np.argmax(wts, 1)]).astype(int)
+            eigs[k].append(diagonal_bend_eig(j, vk, b, theta, numiters, dt, noise))
+        e, g = path_hessian_eigs(cached_bent_map(j, numiters, theta, recompute), j, b, theta, dt, noise)
         for k in eigs_ref:
-            eigs_ref[k].append(ev[mode == k].min())
-    for j, bd, g, e in zip(js, bends, grads, eigs_ref[-3]):
-        print('J={:.2f}  bend={:.3f}  |grad S|={:.1e}  lowest lam-3 eig={:.3f}'.format(j, bd, g, e))
+            eigs_ref[k].append(e[k])
     colors = {3: 'gray', -3: 'firebrick', 1: 'royalblue', -1: 'seagreen'}
     fig, ax = plt.subplots(ncols=2, figsize=(12, 4.5), sharey=True)
     for a in ax:
@@ -1453,7 +1521,196 @@ def plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiter
     fig.tight_layout()
     fig.savefig(SV_FOLDER + 'fig_path_stability_T{}.png'.format(numiters * dt), dpi=400, bbox_inches='tight')
     fig.savefig(SV_FOLDER + 'fig_path_stability_T{}.pdf'.format(numiters * dt), dpi=400, bbox_inches='tight')
-    return js, eigs, eigs_ref, bends
+    return js, eigs, eigs_ref
+
+
+def plot_pitchfork(js=np.round(np.arange(0.4, 2.01, 0.05), 2), Ts=(2.5, 10), theta=THETA,
+                   dt=5e-3, recompute=False):
+    """
+    Path-space pitchfork of the MF MAP vs J.
+
+    Left: bend of the lambda=-3 MAP = peak over the path of |m @ v_-3|, where
+    m @ v_-3 = sqrt(2)*(mu_A - mu_B) (mu_A, mu_B: mean spin of each sublattice);
+    one curve per path duration T, drawn with both signs (mirror pair). The diagonal
+    is solid where it is the minimum and dashed where it is an action saddle.
+    Right: lowest lambda=-3 Hessian eigenvalue at the diagonal and at the lambda=-3
+    MAP, for T = Ts[0].
+    """
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    w, v = np.linalg.eigh(theta * 1.)
+    tag = 'J{}-{}'.format(js[0], js[-1])
+    n0 = int(round(Ts[0] / dt))
+    bends = {}
+    for T in Ts:
+        n = int(round(T / dt))
+        bends[T] = cached('pitchfork_bend_T{}_{}'.format(T, tag), lambda: np.array(
+            [np.abs(cached_bent_map(j, n, theta, recompute) @ v[:, 0]).max() for j in tqdm(js)]), recompute)
+    eig_diag = cached('pitchfork_eigdiag_T{}_{}'.format(Ts[0], tag), lambda: np.array(
+        [diagonal_bend_eig(j, v[:, 0], theta=theta, numiters=n0) for j in tqdm(js)]), recompute)
+    eig_bent = cached('pitchfork_eigbent_T{}_{}'.format(Ts[0], tag), lambda: np.array(
+        [path_hessian_eigs(cached_bent_map(j, n0, theta), j, theta=theta)[0][-3] for j in tqdm(js)]), recompute)
+    colors = ['firebrick', 'darkorange', 'purple']
+    fig, ax = plt.subplots(ncols=2, figsize=(12, 4.8))
+    for a in ax:
+        a.spines['right'].set_visible(False)
+        a.spines['top'].set_visible(False)
+        a.set_xlabel('J')
+    for T, c in zip(Ts, colors):
+        ax[0].plot(js, bends[T], color=c, lw=2.5, label=r'$\lambda$=-3 MAP, T = {}'.format(T))
+        ax[0].plot(js, -bends[T], color=c, lw=2.5)
+    sad = eig_diag < 0
+    ax[0].plot(js[~sad], 0 * js[~sad], color='k', lw=2.5, label='diagonal (minimum)')
+    ax[0].plot(js[sad], 0 * js[sad], color='k', lw=2.5, ls='--', label='diagonal (saddle)')
+    ax[0].set_ylabel(r'bend, peak $|\lambda$=-3 projection$|$')
+    ax[0].set_title('Path-space pitchfork')
+    ax[0].legend(frameon=False, fontsize=11)
+    ax[1].plot(js, eig_diag, color='k', lw=2.5, label='diagonal')
+    ax[1].plot(js, eig_bent, color='firebrick', lw=2.5, label=r'$\lambda$=-3 MAP')
+    ax[1].axhline(0, color='gray', ls='--', alpha=0.6)
+    ax[1].set_ylabel(r'lowest $\lambda$=-3 Hessian eigenvalue')
+    ax[1].set_title('Stability of each path, T = {}'.format(Ts[0]))
+    ax[1].legend(frameon=False)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_pitchfork.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_pitchfork.pdf', dpi=400, bbox_inches='tight')
+    return fig
+
+
+def crossing_time(mu, a=0.5, c=None):
+    """Samples between the last mu < -a before index c and the first mu > a after it."""
+    c = len(mu) // 2 if c is None else c
+    lo, hi = np.where(mu[:c] < -a)[0], np.where(mu[c:] > a)[0]
+    return c + hi[0] - lo[-1] if len(lo) and len(hi) else np.nan
+
+
+def plot_onset_vs_T(Ts=(0.75, 1, 1.25, 1.5, 2, 2.5, 5, 10), j_ref=2.0, js_sim=(1.0, 1.2, 1.4, 2.0),
+                    theta=THETA, dt=5e-3, dt_sim=0.2, recompute=False):
+    """
+    Left: onset J*(T) of the lambda=-3 pitchfork (where the diagonal's lambda=-3
+    Hessian eigenvalue crosses 0) vs path duration T (tau units).
+    Right: time the diagonal MAP at j_ref takes from mu=-0.5 to +0.5, vs T, against
+    the same crossing time in the MF simulations (cached_mf at js_sim; median, IQR).
+    dt_sim: simulation sample in tau units (dt=0.01, tau=0.05).
+    """
+    from scipy.optimize import brentq
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    w, v = np.linalg.eigh(theta * 1.)
+    tag = 'T{}-{}'.format(Ts[0], Ts[-1])
+    def onset(T):
+        n = int(round(T / dt))
+        f = lambda j: diagonal_bend_eig(j, v[:, 0], theta=theta, numiters=n)
+        return brentq(f, 0.8, 3.0, xtol=2e-3) if f(0.8) * f(3.0) < 0 else np.nan
+    jstar = cached('onset_jstar_{}'.format(tag), lambda: np.array([onset(T) for T in tqdm(Ts)]), recompute)
+    def map_cross(T):
+        mu = -diagonal_map(j_ref, theta=theta, numiters=int(round(T / dt))).mean(1)   # 0 -> 1
+        return crossing_time(mu, c=np.argmin(np.abs(mu))) * dt
+    t_map = cached('onset_tmap_j{}_{}'.format(j_ref, tag), lambda: np.array([map_cross(T) for T in Ts]), recompute)
+    t_sim = np.concatenate([[crossing_time(moving_average(x.mean(1), 5)) * dt_sim for x in cached_mf(j)]
+                            for j in js_sim])
+    q25, q50, q75 = np.nanpercentile(t_sim, [25, 50, 75])
+    fig, ax = plt.subplots(ncols=2, figsize=(12, 4.8))
+    for a in ax:
+        a.spines['right'].set_visible(False)
+        a.spines['top'].set_visible(False)
+        a.set_xscale('log')
+        a.set_xlabel(r'path duration T ($\tau$)')
+    top = np.nanmax(jstar) + 0.2
+    ax[0].plot(Ts, jstar, 'o-', color='firebrick', lw=2.5)
+    ax[0].fill_between(Ts, 0.9, jstar, color='gray', alpha=0.15)
+    ax[0].fill_between(Ts, jstar, top, color='firebrick', alpha=0.1)
+    ax[0].text(Ts[-3], 0.98, 'diagonal is the MAP', fontsize=13)
+    ax[0].text(Ts[-3], top - 0.15, r'$\lambda$=-3 bend', fontsize=13, color='firebrick')
+    ax[0].set_ylim(0.9, top)
+    ax[0].set_ylabel('onset J*')
+    ax[0].set_title('Onset vs path duration')
+    ax[1].plot(Ts, t_map, 'o-', color='k', lw=2.5, label=r'diagonal MAP, J = {}'.format(j_ref))
+    ax[1].axhspan(q25, q75, color='royalblue', alpha=0.2, label='simulations (IQR)')
+    ax[1].axhline(q50, color='royalblue', lw=2, label='simulations (median)')
+    ax[1].set_ylabel(r'time from $\mu$=-0.5 to +0.5 ($\tau$)')
+    ax[1].set_title('Switch duration: MAP vs simulations')
+    ax[1].legend(frameon=False, fontsize=11)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_onset_vs_T.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_onset_vs_T.pdf', dpi=400, bbox_inches='tight')
+    return fig
+
+
+def side_rms(windows, v, mus, escape, hw=0.05):
+    """
+    RMS across switches of the projection m @ v, at each mu = -x (escape: before
+    the switch centre) or +x (arrival: after it), for x in mus; window half-width hw.
+    """
+    c = windows.shape[1] // 2
+    m = (windows[:, :c] if escape else windows[:, c:]).reshape(-1, windows.shape[2])
+    mu, p = m.mean(1), m @ v
+    sgn = -1 if escape else 1
+    return np.array([np.sqrt((p[np.abs(mu - sgn * x) < hw] ** 2).mean()) for x in mus])
+
+
+def plot_sims_vs_map(js=(0.6, 0.8, 1.0, 1.1, 1.2, 1.3, 1.4, 2.0), js_show=(0.6, 1.2, 2.0), mu0=0.35,
+                     T=10, n_boot=200, theta=THETA, dt=5e-3, recompute=False,
+                     idx=0):
+    """
+    Do the simulated MF 0->1 switches bend into lambda=-3 like the MAP?
+
+    s = m @ v_-3 per sample. The bend's sign is random per switch (A or B leads), so
+    use RMS(s) = sqrt(mean s^2) over all samples at a given mu. If a switch is the
+    MAP plus independent noise, mean s^2 = b_MAP(mu)^2 + noise variance. The MAP
+    bends only on the escape side, so the arrival side gives the noise variance.
+    Panels (js_show): escape RMS, arrival RMS, and the MAP prediction
+    sqrt(arrival^2 + b_MAP^2). Last panel: bend estimate sqrt(escape^2 - arrival^2)
+    at mu = -mu0 (bootstrap 95% CI over switches) vs b_MAP(-mu0) (MAP of duration T).
+    """
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    idx_to_lam = {0: '-3', 1: '-1', 2: '-1', 3: '-1', 4: '1',
+                  5: '1', 6: '1', 7: '3', -1: '3', -2: '1'}
+    w, v = np.linalg.eigh(theta * 1.)
+    v3 = v[:, idx]
+    mus = np.arange(0.05, 0.96, 0.05)
+    def map_bend(j, x):
+        m = -cached_bent_map(j, int(round(T / dt)), theta, recompute)   # sign flip: 0 -> 1 escape
+        c = np.argmin(np.abs(m.mean(1)))
+        mu, s = -m[:c].mean(1), np.abs(m[:c] @ v3)                     # escape side, |mu| decreasing
+        return np.interp(x, mu[::-1], s[::-1])
+    def bend_boot(j):
+        rng = np.random.default_rng(0)
+        win = cached_mf(j)
+        out = []
+        for _ in range(n_boot):
+            wb = win[rng.integers(0, len(win), len(win))]
+            x = side_rms(wb, v3, [mu0], True, 0.1)[0] ** 2 - side_rms(wb, v3, [mu0], False, 0.1)[0] ** 2
+            out.append(np.sign(x) * np.sqrt(abs(x)))
+        return np.percentile(out, [2.5, 50, 97.5])
+    est = cached('simbend_mu{}_J{}-{}'.format(mu0, js[0], js[-1]),
+                 lambda: np.array([bend_boot(j) for j in tqdm(js)]), recompute)   # (len(js), 3)
+    b_map = np.array([map_bend(j, mu0) for j in js])
+    fig, ax = plt.subplots(ncols=len(js_show) + 1, figsize=(5 * (len(js_show) + 1), 4.6))
+    for a in ax:
+        a.spines['right'].set_visible(False)
+        a.spines['top'].set_visible(False)
+    for a, j in zip(ax, js_show):
+        win = cached_mf(j)
+        esc, arr = side_rms(win, v3, mus, True), side_rms(win, v3, mus, False)
+        a.plot(mus, esc, color='firebrick', lw=2.5, label='sims, escape side')
+        a.plot(mus, arr, color='gray', lw=2.5, label='sims, arrival side')
+        a.plot(mus, np.sqrt(arr ** 2 + map_bend(j, mus) ** 2), color='firebrick', ls='--', lw=2,
+               label='prediction: arrival + MAP bend')
+        a.set_xlabel(r'distance from crossing $|\mu|$')
+        a.set_title('J = {}'.format(j))
+    ax[0].set_ylabel(f'RMS of eig={idx_to_lam[idx]} projection')
+    ax[0].legend(frameon=False, fontsize=11)
+    ax[-1].errorbar(js, est[:, 1], yerr=[est[:, 1] - est[:, 0], est[:, 2] - est[:, 1]], fmt='o-',
+                    color='firebrick', lw=2.5, capsize=4, label='simulations')
+    ax[-1].plot(js, b_map, 's-', color='k', lw=2.5, label='MAP (T = {})'.format(T))
+    ax[-1].axhline(0, color='gray', ls='--', alpha=0.6)
+    ax[-1].set_xlabel('J')
+    ax[-1].set_ylabel(r'bend at $\mu$ = -{}'.format(mu0))
+    ax[-1].set_title('Bend: simulations vs MAP')
+    ax[-1].legend(frameon=False, fontsize=11)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_sims_vs_map.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_sims_vs_map.pdf', dpi=400, bbox_inches='tight')
+    return fig
 
 
 def energy_density(m, theta=THETA):
@@ -1580,11 +1837,13 @@ def plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP'):
     return fig
 
 
-def plot_eigen_traces(j=1.2, theta=THETA, n_show=80, smooth_mf=21):
+def plot_eigen_traces(j=1.2, theta=THETA, n_show=80, smooth_mf=None):
     """
     Per-eigendirection switch traces, MF vs Gibbs. Rows = eigenvalue groups
     (3, 1, -1, -3); faint lines are single switches, bold is the mean of the
     projection magnitude (norm for the 3-fold groups, |.| for lambda=+-3).
+    smooth_mf: moving-average window (samples) for the MF switches; None = raw.
+    Smoothing hides the stiff, fast modes (lambda=-1, -3) and keeps only lambda=1.
     """
     os.makedirs(SV_FOLDER, exist_ok=True)
     evals, evecs = np.linalg.eigh(theta * 1.0)
@@ -1711,8 +1970,7 @@ if __name__ == '__main__':
     # plot_nucleation_grid(js=(1.7, 2.0, 2.5, 3.0), face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA)
     # plot_eigen_traces(j=0.6, theta=THETA, n_show=80, smooth_mf=21)
     # plot_everything(j=1.2)
-    # plot_everything(j=0.6, field_action='energy')
-    # plot_path_stability(js=np.arange(0.4, 2.01, 0.05), numiters=500)
+    # plot_everything(j=0.6)
     # plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP')
     # plot_variance_envelope()
     # plot_peak_projection_vs_J()
@@ -1724,5 +1982,11 @@ if __name__ == '__main__':
     #                           recompute=False, with_sim=True)
     # plot_cost_comparison(j, cost='action', face=(0, 0, 0, 0, 1, 1, 1, 1), theta=THETA,
     #                           recompute=False, with_sim=True)
-    plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiters=500,
-                        dt=5e-3, noise=0.1)
+    # plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiters=500,
+    #                     dt=5e-3, noise=0.1)
+    plot_pitchfork(recompute=False)
+    plot_onset_vs_T(recompute=False)
+    plot_sims_vs_map(recompute=False)
+    plot_sims_vs_map(recompute=False, idx=0)
+    plot_sims_vs_map(recompute=False, idx=6)
+    plot_sims_vs_map(recompute=False, idx=7)
