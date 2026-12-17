@@ -286,6 +286,7 @@ def preprocess_df_examples(data_folder, threshold_switches=2, n_training=8):
     plt.ylabel('Average number of percepts')
     plt.xlabel('Subject ID')
     print(np.median(avg_resp_per_subject))
+    print(np.mean(avg_resp_per_subject))
     plt.plot(np.arange(1, len(subjects)+1),
              avg_resp_per_subject)
     plt.axhline(threshold_switches)
@@ -14963,7 +14964,8 @@ def peak_vs_nbins(n=1, nbins_range=range(4, 16), min_durations=5,
 
 if __name__ == '__main__':
     print('Running hysteresis_analysis.py')
-    plot_params_distros(ndt=False)
+    # plot_params_distros(ndt=False)
+    preprocess_df_examples(data_folder=DATA_FOLDER, threshold_switches=2, n_training=8)
     # plot_pupil_traces()
     # fig_align, fig_noalign = plot_eye_tracker_multipanel(
     #                             data_folder=DATA_FOLDER,
