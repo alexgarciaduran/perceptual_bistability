@@ -5277,11 +5277,59 @@ def plot_zheng_large(lam_J=0.5, lam_B=0.5, alphas=(0.5, 1.0, 1.5, 2.0),
 # of Zheng et al. -- so what Ott & Stoop had to assume, the limit delivers.
 # Note W is not symmetric even though J is, which is why the FBP network has
 # no Lyapunov function and can oscillate where the mean-field one cannot.
+def two_colouring(theta):
+    """BFS 2-colouring; the two index arrays, or None if not bipartite."""
+    n = theta.shape[0]
+    color = -np.ones(n, int); color[0] = 0; frontier = [0]
+    while frontier:
+        nxt = []
+        for u in frontier:
+            for v in np.where(theta[u])[0]:
+                if color[v] == -1:
+                    color[v] = 1 - color[u]; nxt.append(v)
+                elif color[v] == color[u]:
+                    return None
+        frontier = nxt
+    return np.where(color == 0)[0], np.where(color == 1)[0]
+
+
+def gibbs_spiking(Jmat, Bvec, n_iter, dt=0.1, n_pool=10, tau_leak=2.0, seed=0):
+    """Spiking Gibbs for the spike-example figure, one sweep per Euler bin.
+
+    Node i fires a spike (a sample) with probability sigma(2 h_i) from its
+    neighbours' current samples; a leaky read-out tracks it. Block update by
+    colour when the graph is bipartite (exact), else sequential (also exact).
+    Returns (S, qs): S[t,i] = pool spike count Binomial(n_pool, p_i), qs[t,i] =
+    read-out belief P(s_i=1). The state s drives the dynamics; the pool and
+    read-out only observe it (so averaging neurons lowers the variance)."""
+    rng = np.random.default_rng(seed)
+    n = len(Bvec)
+    classes = two_colouring(Jmat != 0.0)
+    s = rng.choice([-1., 1.], n)
+    q = np.full(n, 0.5)
+    S = np.zeros((n_iter + 1, n), int)
+    qs = np.zeros((n_iter + 1, n)); qs[0] = q
+    for ti in range(1, n_iter + 1):
+        if classes is not None:
+            for cl in classes:
+                p = 1. / (1. + np.exp(-2. * (Bvec[cl] + Jmat[cl] @ s)))
+                s[cl] = np.where(rng.random(cl.size) < p, 1., -1.)
+        else:
+            for i in range(n):
+                p = 1. / (1. + np.exp(-2. * (Bvec[i] + Jmat[i] @ s)))
+                s[i] = 1. if rng.random() < p else -1.
+        p_full = 1. / (1. + np.exp(-2. * (Bvec + Jmat @ s)))
+        S[ti] = rng.binomial(n_pool, p_full)
+        q = q + (dt / tau_leak) * ((s > 0).astype(float) - q)
+        qs[ti] = q
+    return S, qs
+
+
 def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
-                        schemes=(('mf', 1.0), ('fbp', 1.0)), n_pool=10,
-                        n_units=9, T_tau=25.0, dt=0.1, tau_ms=250.0,
-                        tau_s=1, rate_gain=50.0, rate_base=50.0, seed=0,
-                        save=True, fname='spike_examples'):
+                        schemes=(('mf', 1.0), ('fbp', 1.0), ('gibbs', None)),
+                        n_pool=10, n_units=9, T_tau=25.0, dt=0.1, tau_ms=250.0,
+                        tau_s=1, tau_leak=2.0, rate_gain=50.0, rate_base=50.0,
+                        seed=0, save=True, fname='spike_examples'):
     """Spikes, rates and beliefs of the spiking network, in the layout of
     Zheng et al. (2020) Fig. 3.
 
@@ -5293,7 +5341,10 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
 
     One row per scheme. For MF a unit is a node, encoding
     m_i = b(x_i = 1) - b(x_i = -1); for FBP a unit is a directed edge carrying
-    its log-message, so only the first n_units edges are drawn."""
+    its log-message, so only the first n_units edges are drawn. For GS (Gibbs
+    sampling) a unit is a node whose neuron spikes a sample with probability
+    sigma(2 h_i) from its neighbours' current samples; its belief is a leaky
+    read-out and its dashed target is the exact marginal (GS is exact)."""
     builders = zheng_builders(n=n, large=False)
     key = name if name in builders else next(k for k in builders
                                              if k.startswith(name))
@@ -5312,17 +5363,25 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
                           label=label)
                for i_l, label in enumerate(labels)]
     for ri, (kind, al) in enumerate(schemes):
-        _, qm = iterate_map(kind, Jm, Bv, alpha=al, n_iter=5000, tol=1e-13,
-                            seed=seed, keep='last')
-        xs, qs, S, _ = iterate_spiking(kind, Jm, Bv, alpha=al, n_iter=n_iter,
-                                       dt=dt, tau_s=tau_s, n_pool=n_pool,
-                                       tau_ms=tau_ms, rate_gain=rate_gain,
-                                       rate_base=rate_base, seed=seed,
-                                       keep='all', record=True)
-        scale = np.ones(len(Bv)) if kind == 'mf' else np.abs(Jm[mask])
+        if kind == 'gibbs':
+            S, qs = gibbs_spiking(Jm, Bv, n_iter, dt=dt, n_pool=n_pool,
+                                  tau_leak=tau_leak, seed=seed)
+            xs = 2 * qs - 1                       # magnetisation, |.| <= 1
+            qref = exact_marginals(Jm, Bv)        # GS target: the exact marginal
+            scale = np.ones(len(Bv))
+        else:
+            _, qm = iterate_map(kind, Jm, Bv, alpha=al, n_iter=5000, tol=1e-13,
+                                seed=seed, keep='last')
+            xs, qs, S, _ = iterate_spiking(kind, Jm, Bv, alpha=al, n_iter=n_iter,
+                                           dt=dt, tau_s=tau_s, n_pool=n_pool,
+                                           tau_ms=tau_ms, rate_gain=rate_gain,
+                                           rate_base=rate_base, seed=seed,
+                                           keep='all', record=True)
+            qref = qm[-1]
+            scale = np.ones(len(Bv)) if kind == 'mf' else np.abs(Jm[mask])
         us = np.arange(min(n_units, xs.shape[1]))
         cols = plt.cm.tab10(np.arange(len(us)) % 10)
-        lab = ([rf'$x_{{{u}}}$' for u in us] if kind == 'mf'
+        lab = ([rf'$x_{{{u}}}$' for u in us] if kind != 'fbp'
                else [rf'{ei[u]}$\to${ej[u]}' for u in us])
         ax = axes[ri, 0]
         for k, u in enumerate(us):
@@ -5341,11 +5400,11 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
         ax = axes[ri, 2]
         for i in range(min(n_units, len(Bv))):
             ax.plot(t, qs[:, i], color=plt.cm.tab10(i % 10), lw=.8)
-            ax.axhline(qm[-1][i], color=plt.cm.tab10(i % 10), ls='--', lw=.8)
+            ax.axhline(qref[i], color=plt.cm.tab10(i % 10), ls='--', lw=.8)
         ax.set_ylim(-.02, 1.02)
         ax.set_ylabel(r'Belief $q_i$')
-        tag = 'MF' if kind == 'mf' else ('LBP' if abs(al - 1) < 1e-9
-                                         else rf'FBP $\alpha$={al:g}')
+        tag = ('MF' if kind == 'mf' else 'GS' if kind == 'gibbs'
+               else ('LBP' if abs(al - 1) < 1e-9 else rf'FBP $\alpha$={al:g}'))
         axes[ri, 0].set_ylabel(tag)
         for a in axes[ri]:
             a.spines['right'].set_visible(False)
@@ -5353,8 +5412,8 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
             a.set_xlim(0, t[-1])
             if ri == len(schemes) - 1:
                 a.set_xlabel('time (s)')
-    axes[0, -1].legend(handles=handles, loc='upper right', frameon=False)
-    axes[1, -1].legend(handles=handles, loc='upper right', frameon=False)
+    for ri in range(len(schemes)):
+        axes[ri, -1].legend(handles=handles, loc='upper right', frameon=False)
     # fig.suptitle(rf'{key},  $\lambda_1$={lam_J:g},  $\lambda_2$={lam_B:g},  '
     #              rf'{n_pool} neurons per unit', fontsize=12)
     fig.tight_layout()
@@ -5733,8 +5792,8 @@ if __name__ == "__main__":
     #                   clean_seed=False, fname='zheng_1seed_dynamics',
     #                   recompute=False, ref='map')
 
-    plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
-                        n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1)
-    plot_spike_examples(name='grid', n=8, lam_J=0.4, lam_B=0.5,
-                        n_pool=10, T_tau=40.0, fname='spike_examples_grid', dt=0.1)
+    # plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
+    #                     n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1, tau_leak=4)
+    # plot_spike_examples(name='grid', n=8, lam_J=0.4, lam_B=0.5,
+    #                     n_pool=10, T_tau=40.0, fname='spike_examples_grid', dt=0.1, tau_leak=4)
 
