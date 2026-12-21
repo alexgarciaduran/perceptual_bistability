@@ -35,10 +35,10 @@ POS = np.c_[np.cos(ANG), np.sin(ANG)]                # regular pentagon vertices
 POS[:, 0] *= 0.82                                    # squeeze horizontally a touch
 B = np.array([0.6, -0.5, 0.25, -0.3, 0.5])
 
-HETERO = False          # True: per-edge couplings; False: uniform J_ij = J0
+HETERO = True          # True: per-edge couplings; False: uniform J_ij = J0
 J0 = 0.3
 CONTINUOUS = False      # True: Gaussian (continuous) x instead of binary spins
-C_COUPLE = 0.3          # coupling strength for the continuous Gaussian model
+C_COUPLE = 0.2          # coupling strength for the continuous Gaussian model
 
 
 def make_J(hetero=HETERO, j0=J0, seed=1):
@@ -179,7 +179,7 @@ def draw_graph(ax, node_colors=None):
     c = '0.85' if node_colors is None else node_colors
     ax.scatter(*POS.T, s=560, c=c, edgecolors='0.3', zorder=2)
     for i in range(N):
-        ax.text(*POS[i], r'$\mathbf{x_%d}$' % (i + 1), ha='center', va='center',
+        ax.text(*POS[i], r'$x_%d$' % (i + 1), ha='center', va='center',
                 color='w', fontsize=12, fontweight='bold', zorder=3)
     ax.set_xlim(-1.4, 1.4); ax.set_ylim(-1.4, 1.5); ax.axis('off')
 
@@ -193,7 +193,7 @@ def draw_brace(ax, x0, x1, y, h, color='0.3', lw=1.3):
     b = (1 / (1 + np.exp(-beta * (half - x0)))
          + 1 / (1 + np.exp(-beta * (half - 0.5 * (x0 + x1)))))
     b = np.concatenate([b, b[-2::-1]])
-    b = (b - b.min()) / (b.max() - b.min())
+    b = -(b - b.min()) / (b.max() - b.min())
     ax.plot(x, y + h * b, color=color, lw=lw, clip_on=False, zorder=4)
 
 
@@ -206,7 +206,7 @@ def plot_cartoon(name='inference_cartoon'):
     S, q_gs, W, q_tot = gibbs(J, B)
     cols = plt.cm.tab10(np.arange(N))
 
-    fig = plt.figure(figsize=(11.5, 6.0))
+    fig = plt.figure(figsize=(9.5, 5.0))
     gs = fig.add_gridspec(2, 3, height_ratios=[1.0, 1.0], hspace=0.36, wspace=0.22,
                           top=0.9)
     titles = ['Mean field', 'Loopy belief propagation', 'Gibbs sampling']
@@ -225,15 +225,16 @@ def plot_cartoon(name='inference_cartoon'):
         for j in NBR[i]:
             d = POS[j] - POS[i]
             perp = np.array([-d[1], d[0]]); perp /= np.linalg.norm(perp)
-            a = POS[i] + 0.22 * d + 0.07 * perp
-            b = POS[j] - 0.22 * d + 0.07 * perp
+            a = POS[i] + 0.28 * d + 0.11 * perp
+            b = POS[j] - 0.28 * d + 0.11 * perp
             val = np.tanh(u[(i, j)])                      # message in [-1,1]
+            val = 0
             ax.add_patch(FancyArrowPatch(a, b, arrowstyle='-|>',
                          mutation_scale=9, lw=2.2,
                          color=plt.cm.coolwarm(0.5 + 0.5 * val), zorder=3))
     mid = (POS[0] + POS[1]) / 2                 # name one message, m_{1->2}
     outw = mid / np.linalg.norm(mid)
-    ax.text(*(mid + 0.28 * outw), r'$m_{2\to1}$', ha='center', va='center',
+    ax.text(*(mid + 0.38 * outw), r'$m_{2\to1}$', ha='center', va='center',
             fontsize=11, color='0.2')
     ax.set_title(titles[1], pad=16); ax.text(0, -1.38, subs[1], ha='center',
                                              fontsize=11, color='0.4')
@@ -247,8 +248,8 @@ def plot_cartoon(name='inference_cartoon'):
     w0 = int(0.62 * T)
     ax_r.axvspan(w0, w0 + W, color='0.75', alpha=.35, zorder=0)
     ax_r.set_xlim(0, T); ax_r.set_ylim(-1.3, N - .4); ax_r.invert_yaxis()
-    draw_brace(ax_r, w0, w0 + W, -0.55, 0.28, color='0.3', lw=1.3)
-    ax_r.text(w0 + W / 2, -1.02, 'window $W$', ha='center', va='center',
+    # draw_brace(ax_r, w0, w0 + W, -1.35, 0.28, color='0.3', lw=1.3)
+    ax_r.text(w0 + W / 2, -0.8, 'window $W$', ha='center', va='center',
               fontsize=11, color='0.3')
     ax_r.set_yticks(range(N))
     ax_r.set_yticklabels([f'$x_{{{i + 1}}}$' for i in range(N)])
@@ -272,11 +273,11 @@ def plot_cartoon(name='inference_cartoon'):
             ax.set_ylabel(r'belief $q_i$')
     # exact-marginal legend handle
     fig.axes[3].plot([], [], 'k--', lw=.8, label='exact $q_i$')
-    fig.axes[3].legend(frameon=False, loc='lower right', fontsize=10)
-    fig.axes[3].text(0.04, 0.10, r'$q_i=f(\{q_j\}_{j\in\mathcal{N}(i)})$',
-                     transform=fig.axes[3].transAxes, fontsize=11, color='0.35')
-    fig.axes[4].text(0.04, 0.10, r'$q_j\propto\prod_{k\in\mathcal{N}(j)} m_{k\to j}$',
-                     transform=fig.axes[4].transAxes, fontsize=11, color='0.35')
+    fig.axes[3].text(0.08, 0.15, r'$q_i=f(\{q_j\}_{j\in\mathcal{N}(i)})$',
+                     transform=fig.axes[3].transAxes, fontsize=18, color='0.35')
+    fig.axes[3].legend(frameon=False, loc='center right', fontsize=12)
+    fig.axes[4].text(0.08, 0.15, r'$q_i\propto\prod_{k\in\mathcal{N}(i)} m_{k\to i}$',
+                     transform=fig.axes[4].transAxes, fontsize=18, color='0.35')
 
     # --- GS: total time-average marker (star) at the end of each trace ---
     ax_gs_bel = fig.axes[5]
@@ -286,7 +287,7 @@ def plot_cartoon(name='inference_cartoon'):
                        mec='0.3', mew=.5, clip_on=False, zorder=5)
     ax_gs_bel.plot([], [], '*', color='0.5', mec='0.3', ms=12, label='total average')
     ax_gs_bel.set_xlim(0, xend * 1.05)
-    ax_gs_bel.legend(frameon=False, loc='upper left', fontsize=10)
+    ax_gs_bel.legend(frameon=False, loc='upper left', fontsize=12)
 
     # --- GS: window -> q arrow across axes ---
     idx_c = int(w0 + W / 2)
@@ -294,9 +295,9 @@ def plot_cartoon(name='inference_cartoon'):
                           xyB=(w0 + W / 2, q_gs[0, idx_c]), coordsB=ax_gs_bel.transData,
                           arrowstyle='-|>', mutation_scale=12, color='0.35', lw=1.4)
     fig.add_artist(con)
-    ax_gs_bel.text(w0 + W / 2, 0.06, r'$q_i=\frac{\#\,\mathrm{spikes}}{W}$',
-                   ha='center', fontsize=11, color='0.35')
-
+    ax_gs_bel.text(w0 + W / 2, 0.15, r'$q_i=\frac{\#\,\mathrm{spikes}}{W}$',
+                   ha='center', fontsize=18, color='0.35')
+    
     for ext in ('png', 'pdf'):
         fig.savefig(DATA_FOLDER + f'{name}.{ext}', dpi=400, bbox_inches='tight')
     return fig
@@ -310,7 +311,7 @@ def plot_cartoon_continuous(name='inference_cartoon'):
     mu_ex, s_ex = gauss_exact(P, h)
     m_mf, smf = gauss_mf(P, h)
     m_bp, s_bp, msg = gauss_lbp(P, h)
-    X, mw, sw, W, m_tot, s_tot = gauss_gibbs(P, h)
+    X, mw, sw, W, m_tot, s_tot = gauss_gibbs(P, h, burn=1000, T=600, W=200)
     cols = plt.cm.tab10(np.arange(N)); T = X.shape[1]
     nmf, nbp = m_mf.shape[0], m_bp.shape[0]
 
@@ -377,7 +378,7 @@ def plot_cartoon_continuous(name='inference_cartoon'):
                          mec='0.3', mew=.5, clip_on=False, zorder=5)
                 axs.plot(xs[c][-1], endstd[c][i], '*', ms=13, color=cols[i],
                          mec='0.3', mew=.5, clip_on=False, zorder=5)
-        axm.set_ylim(mlo, mhi); axs.set_ylim(0, shi); axs.set_xlabel(xls[c])
+        axm.set_ylim(mlo, mhi); axs.set_ylim(0.9, 1.2); axs.set_xlabel(xls[c])
         if c == 0:
             axm.set_ylabel(r'posterior mean $\mu_i$')
             axs.set_ylabel(r'posterior std $\sigma_i$')
