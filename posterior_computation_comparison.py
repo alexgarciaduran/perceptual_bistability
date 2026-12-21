@@ -96,6 +96,31 @@ def gibbs_sampling(J, B, steps=10000, burn_in=1000):
     return _gibbs_kernel(np.asarray(J, float), np.asarray(B, float),
                          int(steps), int(burn_in))
 
+
+def gibbs_belief_traj(J, B, n_steps, n_pool=1, burn=0, seed=0):
+    """Running Gibbs-sampling belief P(s_i=1) at each sweep, pooled over n_pool
+    independent chains (the spiking read-out: each chain is a sampling neuron,
+    the belief is the cumulative spike fraction). The first burn sweeps
+    equilibrate the chains without being counted, so the estimate starts from a
+    settled state. Returns (n_steps+1, n), which converges on the exact marginal
+    as counted sweeps accumulate."""
+    J = np.asarray(J, float); B = np.asarray(B, float); n = len(B)
+    rng = np.random.default_rng(seed)
+    s = rng.choice([-1., 1.], (n_pool, n))
+    def sweep():                                # one sequential pass (any graph)
+        for i in range(n):
+            p = 1.0 / (1.0 + np.exp(-2.0 * (B[i] + s @ J[i])))
+            s[:, i] = np.where(rng.random(n_pool) < p, 1., -1.)
+    for _ in range(burn):
+        sweep()
+    counts = np.zeros((n_pool, n))
+    traj = np.full((n_steps + 1, n), 0.5)
+    for t in range(1, n_steps + 1):
+        sweep()
+        counts += s > 0
+        traj[t] = counts.sum(0) / (n_pool * t)
+    return traj
+
 # ----------------------------
 # Mean-field inference
 # ----------------------------
@@ -1670,6 +1695,16 @@ def _susc_methods(alphas):
     for a, c in zip(alphas, ac):
         ms.append(dict(kind='fbp', c=c, ls='-', alpha=a,
                        lab=('LBP' if abs(a - 1.0) < 1e-9 else rf'FBP $\alpha$={a}')))
+    return ms
+
+
+def _zheng_methods(alphas, include_gibbs=False):
+    """Schemes plotted in the Zheng-style figures (exact dropped), optionally
+    with a Gibbs-sampling (GS) curve appended."""
+    ms = [m for m in _susc_methods(alphas) if m['kind'] != 'exact']
+    if include_gibbs:
+        ms.append(dict(kind='gibbs', lab='GS (sampling)', c='#9467bd',
+                       ls='-', alpha=1.0))
     return ms
 
 
@@ -4846,7 +4881,7 @@ def zheng_simulate(name, build, settings, alphas=(0.5, 1.0, 1.5, 2.0),
     print(stem)
     if not recompute and os.path.exists(f_c) and os.path.exists(f_k):
         return np.load(f_c), np.load(f_k)
-    ms = [m for m in _susc_methods(alphas) if m['kind'] != 'exact']
+    ms = _zheng_methods(alphas)
     curves = np.full((len(settings), len(ms), n_real, n_steps + 1 if not save_last else 1), np.nan)
     conv = np.zeros((len(settings), len(ms), n_real), bool)
     # ref='attractor' also records, per realisation, whether the run ended in
@@ -4910,6 +4945,40 @@ def zheng_simulate(name, build, settings, alphas=(0.5, 1.0, 1.5, 2.0),
     if verbose:
         print(f'saved {f_c}  {curves.shape}')
     return curves, conv
+
+
+def zheng_gibbs(name, build, settings, gibbs_sweeps=2000, n_pool=1, burn=200,
+                metric='abs', n_real=50, signed=False, recompute=False,
+                folder_save=ZHENG_DIR, verbose=True):
+    """Gibbs-sampling discrepancy to the EXACT marginal versus normalised time.
+
+    One sweep = n single-site updates, the same work as one full iteration of
+    the deterministic maps, so the sweep axis is directly comparable to the
+    other schemes while GS performs gibbs_sweeps*n raw single-variable updates.
+    Cached separately from zheng_simulate (its own, longer time axis). Returns
+    (curves (n_settings, n_real, gibbs_sweeps+1), tau (gibbs_sweeps+1,))."""
+    os.makedirs(folder_save, exist_ok=True)
+    safe = ''.join(c if c.isalnum() else '_' for c in name).strip('_')
+    nn = build(0).shape[0]
+    stem = (f'{safe}_n{nn}_{metric}_gibbs_N{n_real}_sw{gibbs_sweeps}'
+            f'_K{n_pool}_b{burn}' + ('_signed' if signed else ''))
+    f_c = folder_save + stem + '.npy'
+    tau = np.arange(gibbs_sweeps + 1)
+    if not recompute and os.path.exists(f_c):
+        return np.load(f_c), tau
+    curves = np.full((len(settings), n_real, gibbs_sweeps + 1), np.nan)
+    for si, (lJ, lB) in enumerate(tqdm(list(settings), desc=f'{name} [gibbs]',
+                                       disable=not verbose)):
+        for r in range(n_real):
+            Jm, Bv = zheng_params(build(r), lJ, lB, seed=r, signed=signed)
+            q_ref = exact_marginals(Jm, Bv)
+            qd = gibbs_belief_traj(Jm, Bv, gibbs_sweeps, n_pool=n_pool,
+                                   burn=burn, seed=r)
+            curves[si, r] = _belief_discrepancy(qd, q_ref, metric=metric)
+    np.save(f_c, curves)
+    if verbose:
+        print(f'saved {f_c}  {curves.shape}')
+    return curves, tau
 
 
 def _band(curves, logy, floor=1e-16, band='sd'):
@@ -5054,8 +5123,9 @@ def plot_zheng_style(n=8, topologies=None,
                      n_iter_map=2000, metric='abs', signed=False, n_real=50,
                      map_schedule='parallel', engine='dynamics', n_pool=10,
                      clean_seed=False, ref='attractor', band='sd', logy=None,
-                     logfloor=1e-16, logtop=10.0, recompute=False, save=True,
-                     fname='zheng_style'):
+                     logfloor=1e-16, logtop=10.0, include_gibbs=True,
+                     gibbs_sweeps=2000, gibbs_burn=200, recompute=False,
+                     save=True, fname='zheng_style'):
     """Discrepancy between the network dynamics and the classical map, in the
     layout of Zheng et al. (2020) Fig. 2 and 4, averaged over n_real random
     realisations.
@@ -5073,7 +5143,11 @@ def plot_zheng_style(n=8, topologies=None,
     if fname == 'zheng_style':
         fname = f'zheng_style_{metric}' + ('_signed' if signed else '')
         fname += f'_spkK{n_pool}' if engine == 'spiking' else ''
-    ms = [m for m in _susc_methods(alphas) if m['kind'] != 'exact']
+        fname += (f'_gs{gibbs_sweeps}' + (f'b{gibbs_burn}' if gibbs_burn else '')
+                  ) if include_gibbs else ''
+    ms = _zheng_methods(alphas)                      # deterministic schemes
+    ms_leg = _zheng_methods(alphas, include_gibbs)   # + GS, for the legend
+    gstyle = ms_leg[-1] if include_gibbs else None
     builders = zheng_builders(n=n, large=False)
     if topologies is None:
         topologies = list(builders)
@@ -5102,35 +5176,54 @@ def plot_zheng_style(n=8, topologies=None,
                                       engine=engine, n_pool=n_pool,
                                       clean_seed=clean_seed, ref=ref,
                                       recompute=recompute)
+        gcurves, gtau = (zheng_gibbs(tname, builders[tname], settings,
+                                     gibbs_sweeps=gibbs_sweeps, n_pool=n_pool,
+                                     burn=gibbs_burn, metric=metric,
+                                     n_real=n_real, signed=signed,
+                                     recompute=recompute)
+                         if include_gibbs else (None, None))
         theta = builders[tname](0)
         _graph_panel(axes[ri, 0], theta, label=tname)
+        # one sweep (n single-site updates) = one map iteration of work, so the
+        # deterministic axis and the GS sweep axis share a unit; GS runs longer,
+        # and the maps are held flat past convergence (a fixed point is stationary).
+        xmax = curves.shape[-1] - 1
+        if include_gibbs:
+            xmax = max(xmax, int(gtau[-1]))
         for ci in range(nc):
             ax = axes[ri, ci + 1]
             t = np.arange(curves.shape[-1])
+            pad = xmax > t[-1]
             for mi, m in enumerate(ms):
                 ok = conv[ci, mi]
                 sel = curves[ci, mi][ok] if ok.any() else curves[ci, mi]
                 mu, lo, hi = _band(sel, logy, logfloor, band=band)
-                if m['kind'] == 'MF' and ok.mean()<0.5:
-                    print('a')
-                # ls = '-' if ok.mean() > 0.5 else '--'
-                ax.plot(t, np.maximum(mu, logfloor) if logy else mu,
-                        color=m['c'], lw=1.6, ls='-',
+                if logy:
+                    mu, lo, hi = (np.maximum(v, logfloor) for v in (mu, lo, hi))
+                tp, mu, lo, hi = ((np.append(t, xmax),) +
+                                  tuple(np.append(v, v[-1]) for v in (mu, lo, hi))
+                                  ) if pad else (t, mu, lo, hi)
+                ax.plot(tp, mu, color=m['c'], lw=1.6, ls='-',
                         label=m['lab'] if (ri == 0 and ci == 0) else None)
-                ax.fill_between(t, np.maximum(lo, logfloor) if logy else lo,
-                                np.maximum(hi, logfloor) if logy else hi,
-                                color=m['c'], alpha=0.18, lw=0)
+                ax.fill_between(tp, lo, hi, color=m['c'], alpha=0.18, lw=0)
+            if include_gibbs:
+                mu, lo, hi = _band(gcurves[ci], logy, logfloor, band=band)
+                if logy:
+                    mu, lo, hi = (np.maximum(v, logfloor) for v in (mu, lo, hi))
+                ax.plot(gtau, mu, color=gstyle['c'], lw=1.6, ls='-',
+                        label=gstyle['lab'] if (ri == 0 and ci == 0) else None)
+                ax.fill_between(gtau, lo, hi, color=gstyle['c'], alpha=0.18, lw=0)
             if logy:
                 ax.set_yscale('log')
                 ax.set_ylim(logfloor, logtop)
             else:
                 ax.set_ylim(-0.03, 1.03)
-            ax.set_xlim(0, curves.shape[-1] - 1)
+            ax.set_xlim(0, xmax)
             if ri == 0:
                 ax.set_title(rf'$\lambda_1$={settings[ci][0]:g},  '
                              rf'$\lambda_2$={settings[ci][1]:g}', fontsize=12)
             if ri == nr - 1:
-                ax.set_xlabel('Number of Iterations')
+                ax.set_xlabel('Normalized time (sweeps)')
             else:
                 ax.set_xticklabels([])
             if ci == 0:
@@ -5139,7 +5232,7 @@ def plot_zheng_style(n=8, topologies=None,
             else:
                 ax.set_yticklabels([])
     from matplotlib.lines import Line2D
-    handles = [Line2D([0], [0], color=m['c'], lw=2.5, label=m['lab']) for m in ms]
+    handles = [Line2D([0], [0], color=m['c'], lw=2.5, label=m['lab']) for m in ms_leg]
     # handles += [Line2D([0], [0], color='0.35', lw=1.6, ls='--',
     #                    label='map did not reach a fixed point')]
     fig.tight_layout(rect=[0, 0, 1, 0.97])
@@ -5418,7 +5511,7 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
     #              rf'{n_pool} neurons per unit', fontsize=12)
     fig.tight_layout()
     if save:
-        for ext in ('png', 'svg'):
+        for ext in ('png', 'svg', 'pdf'):
             fig.savefig(DATA_FOLDER + f'{fname}.{ext}', dpi=300,
                         bbox_inches='tight')
     return fig
@@ -5776,21 +5869,21 @@ if __name__ == "__main__":
     #                         theta=THETA_NECKER, seed=0, save=True,
     #                         fname='duration_threshold')
 
-    # ZHENG_TOPO = ('chain', 'single loop', 'grid', 'fully connected', 'Necker cube')
-    # ZHENG_SET = ((0.1, 0.1), (1.0 , 0.1), (0.1, 1.0), (1.0, 1.0))
+    ZHENG_TOPO = ('chain', 'single loop', 'grid', 'fully connected', 'Necker cube')
+    ZHENG_SET = ((0.1, 0.1), (1.0 , 0.1), (0.1, 1.0), (1.0, 1.0))
 
-    # plot_zheng_style(n=8, topologies=ZHENG_TOPO, settings=ZHENG_SET,
-    #                   n_iterations=700, dt=0.1, metric='abs', n_real=50,
-    #                   engine='spiking', n_pool=10, map_schedule='parallel',
-    #                   clean_seed=False, fname='zheng_1seed_spiking',
-    #                   recompute=False, ref='attractor')
+    plot_zheng_style(n=8, topologies=ZHENG_TOPO, settings=ZHENG_SET,
+                      n_iterations=700, dt=0.1, metric='abs', n_real=50,
+                      engine='spiking', n_pool=10, map_schedule='parallel',
+                      clean_seed=False, fname='zheng_1seed_spiking',
+                      recompute=False, ref='attractor')
 
 
-    # plot_zheng_style(n=8, topologies=ZHENG_TOPO, settings=ZHENG_SET,
-    #                   n_iterations=700, dt=0.1, metric='abs', n_real=50,
-    #                   engine='dynamics', n_pool=10, map_schedule='parallel',
-    #                   clean_seed=False, fname='zheng_1seed_dynamics',
-    #                   recompute=False, ref='map')
+    plot_zheng_style(n=8, topologies=ZHENG_TOPO, settings=ZHENG_SET,
+                      n_iterations=700, dt=0.1, metric='abs', n_real=50,
+                      engine='dynamics', n_pool=10, map_schedule='parallel',
+                      clean_seed=False, fname='zheng_1seed_dynamics',
+                      recompute=False, ref='map')
 
     # plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
     #                     n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1, tau_leak=4)
