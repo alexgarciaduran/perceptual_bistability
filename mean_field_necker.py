@@ -8831,8 +8831,8 @@ if __name__ == '__main__':
     #                                       theta=theta)
     # plot_solutions_mfield(j_list=np.arange(0.001, 1.01, 0.001), stim=0, N=3,
     #                       plot_approx=False)
-    # plot_3_examples_mf_evolution(avg=True, seed=5, skiplist=[1000, 1000, 500],
-    #                              ou_noise=False)
+    plot_3_examples_mf_evolution(avg=True, seed=5, skiplist=[1000, 1000, 500],
+                                  ou_noise=False)
     # examples_pot()
     # plot_crit_J_vs_B_neigh(j_list=np.arange(0., 1.005, 0.001),
     #                        num_iter=200, neigh_list=np.arange(3, 11),
@@ -8885,9 +8885,9 @@ if __name__ == '__main__':
     #                               tol_stop=1e-30, init='line', vm3=-1, init_noise=0)  # lambda 3
     # calc_min_action_path_and_plot(j=2, b=0, noise=0.1, theta=theta, steps=400000,
     #                               tol_stop=1e-30, init='line', vm3=None, init_noise=0)  # diagonal + noise
-    plot_cumulative_action_maps(j=2, b=0, noise=0.1, init_noise=0,
-                                    init='line', numiters=1000,
-                                    dt=5e-3)
+    # plot_cumulative_action_maps(j=2, b=0, noise=0.1, init_noise=0,
+    #                                 init='line', numiters=1000,
+    #                                 dt=5e-3)
     # plot_mf_sims_8d(j=2, b=0, theta=theta, noise=0.1,
     #                 ini_cond=None, step_line_plot=500)
     # analyze_jump_dynamics(j=0.5, b=0, theta=theta, noise=0.25, tau=0.05, dt=1e-2, t_end=10_000,
