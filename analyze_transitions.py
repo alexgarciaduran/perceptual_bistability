@@ -2790,7 +2790,7 @@ if __name__ == '__main__':
     # plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP')
     # plot_variance_envelope()
     # plot_peak_projection_vs_J()
-    plot_n_fixed_points()
+    # plot_n_fixed_points()
     # plot_nucleation_eigengrid(0.8, with_sim=True)
     # plot_nucleation_eigengrid(1.2, with_sim=True)
     # j = 2
@@ -2800,9 +2800,15 @@ if __name__ == '__main__':
     #                           recompute=False, with_sim=True)
     # plot_path_stability(js=np.arange(0.4, 2.01, 0.05), b=0, theta=THETA, numiters=500,
     #                     dt=5e-3, noise=0.1)
-    plot_pitchfork(recompute=False)
-    plot_onset_vs_T(recompute=False)
+    # plot_pitchfork(recompute=False)
+    # plot_onset_vs_T(recompute=False)
     # plot_sims_vs_map(recompute=False)
     # plot_sims_vs_map(recompute=False, idx=0)
     # plot_sims_vs_map(recompute=False, idx=6)
     # plot_sims_vs_map(recompute=False, idx=7)
+    plot_gmam_eigengrid(2.0, 0.05)
+    plot_route_vs_alpha(numiters=1600)
+    plot_route_vs_alpha(numiters=600)
+    plot_action_vs_alpha(numiters=1600)
+    plot_action_vs_alpha(numiters=600)
+    
