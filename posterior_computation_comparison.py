@@ -6211,10 +6211,16 @@ if __name__ == "__main__":
                     n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
                     n_iter=2000, tol=1e-12, seed=0, recompute=False,
                     save=True, fname='n_fixed_points_n20_i400')
+    plot_n_fixed_points(n=20, p=0.2, n_samples=100, lam1_grid=np.linspace(0, 2, 21),
+                    alphas=(0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=400,
+                    n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
+                    n_iter=2000, tol=1e-12, seed=0, recompute=False,
+                    save=True, fname='n_fixed_points_n20_i400')
     plot_fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
                                   alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER,
                                   recompute=False, save=True,
                                   fname='n_fixed_points_necker')
+    plot_fixed_points_grid_necker()
 
     # plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
     #                     n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1, tau_leak=4)
