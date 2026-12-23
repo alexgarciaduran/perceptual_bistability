@@ -39,6 +39,7 @@ HETERO = True          # True: per-edge couplings; False: uniform J_ij = J0
 J0 = 0.3
 CONTINUOUS = False      # True: Gaussian (continuous) x instead of binary spins
 C_COUPLE = 0.2          # coupling strength for the continuous Gaussian model
+np.random.seed(0)
 
 
 def make_J(hetero=HETERO, j0=J0, seed=1):
@@ -46,7 +47,7 @@ def make_J(hetero=HETERO, j0=J0, seed=1):
     Jm = np.zeros((N, N))
     rng = np.random.default_rng(seed)
     for i, j in EDGES:
-        w = rng.uniform(0.3, 0.7) if hetero else j0
+        w = rng.uniform(0.2, 0.4) if hetero else j0
         Jm[i, j] = Jm[j, i] = w
     return Jm
 
@@ -272,12 +273,12 @@ def plot_cartoon(name='inference_cartoon'):
         if c == 0:
             ax.set_ylabel(r'belief $q_i$')
     # exact-marginal legend handle
-    fig.axes[3].plot([], [], 'k--', lw=.8, label='exact $q_i$')
+    fig.axes[3].plot([], [], 'k--', lw=.8, label='exact')
     fig.axes[3].text(0.08, 0.15, r'$q_i=f(\{q_j\}_{j\in\mathcal{N}(i)})$',
-                     transform=fig.axes[3].transAxes, fontsize=18, color='0.35')
-    fig.axes[3].legend(frameon=False, loc='center right', fontsize=12)
+                     transform=fig.axes[3].transAxes, fontsize=16, color='0.35')
+    fig.axes[3].legend(frameon=False, loc='upper right', fontsize=12)
     fig.axes[4].text(0.08, 0.15, r'$q_i\propto\prod_{k\in\mathcal{N}(i)} m_{k\to i}$',
-                     transform=fig.axes[4].transAxes, fontsize=18, color='0.35')
+                     transform=fig.axes[4].transAxes, fontsize=16, color='0.35')
 
     # --- GS: total time-average marker (star) at the end of each trace ---
     ax_gs_bel = fig.axes[5]
@@ -298,7 +299,7 @@ def plot_cartoon(name='inference_cartoon'):
     ax_gs_bel.text(w0 + W / 2, 0.15, r'$q_i=\frac{\#\,\mathrm{spikes}}{W}$',
                    ha='center', fontsize=18, color='0.35')
     
-    for ext in ('png', 'pdf'):
+    for ext in ('png', 'pdf', 'svg'):
         fig.savefig(DATA_FOLDER + f'{name}.{ext}', dpi=400, bbox_inches='tight')
     return fig
 
@@ -398,7 +399,7 @@ def plot_cartoon_continuous(name='inference_cartoon'):
                           xyB=(w0 + W / 2, mw[0, idx_c]), coordsB=mean_axes[2].transData,
                           arrowstyle='-|>', mutation_scale=12, color='0.35', lw=1.4)
     fig.add_artist(con)
-    for ext in ('png', 'pdf'):
+    for ext in ('png', 'pdf', 'svg'):
         fig.savefig(DATA_FOLDER + f'{name}.{ext}', dpi=400, bbox_inches='tight')
     return fig
 
