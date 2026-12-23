@@ -4981,6 +4981,43 @@ def zheng_gibbs(name, build, settings, gibbs_sweeps=2000, n_pool=1, burn=200,
     return curves, tau
 
 
+def zheng_gibbs_spiking(name, build, settings, gibbs_sweeps=700, dt=0.1, n_pool=10,
+                        ref_steps=100000, ref_burn=10000, metric='abs',
+                        n_real=50, signed=False, recompute=False,
+                        folder_save=ZHENG_DIR, verbose=True):
+    """Spiking-Gibbs discrepancy vs normalised time, for graphs too large to
+    enumerate the exact posterior.
+
+    The reference marginal is the sampler's OWN long-run equilibrium, inferred by
+    averaging a long Gibbs chain (ref_steps sweeps after ref_burn burn-in) -- the
+    analogue of the variational curves measuring their distance to their own map
+    fixed point. The plotted trajectory is the leaky read-out of a short
+    spiking-Gibbs run. One sweep = n single-site updates = one map iteration of
+    work, so the sweep axis matches the other schemes. Returns
+    (curves (n_settings, n_real, gibbs_sweeps+1), tau (gibbs_sweeps+1,))."""
+    os.makedirs(folder_save, exist_ok=True)
+    safe = ''.join(c if c.isalnum() else '_' for c in name).strip('_')
+    nn = build(0).shape[0]
+    stem = (f'{safe}_n{nn}_{metric}_gibbsspk_N{n_real}_sw{gibbs_sweeps}'
+            f'_K{n_pool}_ref{ref_steps}b{ref_burn}' + ('_signed' if signed else ''))
+    f_c = folder_save + stem + '.npy'
+    tau = np.arange(gibbs_sweeps + 1)
+    if not recompute and os.path.exists(f_c):
+        return np.load(f_c), tau
+    curves = np.full((len(settings), n_real, gibbs_sweeps + 1), np.nan)
+    for si, (lJ, lB) in enumerate(tqdm(list(settings), desc=f'{name} [gibbs-spk]',
+                                       disable=not verbose)):
+        for r in range(n_real):
+            Jm, Bv = zheng_params(build(r), lJ, lB, seed=r, signed=signed)
+            q_ref = gibbs_sampling(Jm, Bv, steps=ref_steps, burn_in=ref_burn)
+            _, qs = gibbs_spiking(Jm, Bv, gibbs_sweeps, dt=dt, n_pool=n_pool, seed=r)
+            curves[si, r] = _belief_discrepancy(qs, q_ref, metric=metric)
+    np.save(f_c, curves)
+    if verbose:
+        print(f'saved {f_c}  {curves.shape}')
+    return curves, tau
+
+
 def _band(curves, logy, floor=1e-16, band='sd'):
     """Centre and spread across realisations.
 
@@ -5245,16 +5282,18 @@ def plot_zheng_style(n=8, topologies=None,
     #          rf'mean $\pm$ {band.upper()} over {n_real} networks',
     #          ha='center', fontsize=13, color='0.15')
     if save:
-        for ext in ('png', 'svg'):
+        for ext in ('png', 'svg', 'pdf'):
             fig.savefig(DATA_FOLDER + f'{fname}.{ext}', dpi=300, bbox_inches='tight')
     return fig
 
 
-def plot_zheng_large(lam_J=0.5, lam_B=0.5, alphas=(0.5, 1.0, 1.5, 2.0),
+def plot_zheng_large(lam_J=0.2, lam_B=0.3, alphas=(0.5, 1.0, 1.5, 2.0),
                      n_iterations=700, dt=0.1, n_iter_map=5000, metric='abs',
                      signed=False, n_real=50, map_schedule='parallel',
-                     engine='dynamics', n_pool=10, clean_seed=False,
+                     engine='dynamics', n_pool=10, clean_seed=False, ref='map',
                      band='sd', logy=None, logfloor=1e-16, logtop=10.0,
+                     include_gibbs=True, gibbs_sweeps=None,
+                     gibbs_ref_steps=100000, gibbs_ref_burn=10000,
                      seed=0, per_row=2, recompute=False, save=True,
                      fname='zheng_large'):
     """Larger MRFs, as their Fig. 5 extended: the graph on the left and the
@@ -5268,12 +5307,20 @@ def plot_zheng_large(lam_J=0.5, lam_B=0.5, alphas=(0.5, 1.0, 1.5, 2.0),
     graph each realisation. Exact inference is out of reach at these sizes,
     which is the point -- the comparison is map against network."""
     logy = (metric in _METRIC_LOG) if logy is None else logy
+    gsw = int(n_iterations if gibbs_sweeps is None else gibbs_sweeps)
     if fname == 'zheng_large':          # only decorate the default name
         if metric != 'abs':
             fname = f'zheng_large_{metric}'
         if engine == 'spiking':
             fname += f'_spkK{n_pool}'
+        if ref == 'attractor':
+            fname += '_refattr'
+        if include_gibbs:
+            fname += f'_gs{gsw}'
     ms = [m for m in _susc_methods(alphas) if m['kind'] != 'exact']
+    # spiking-Gibbs curve: its own long-run equilibrium is the reference, since
+    # exact inference is out of reach at these sizes (see zheng_gibbs_spiking).
+    gstyle = dict(kind='gibbs', lab='GS (sampling)', c='#9467bd', ls='-', alpha=1.0)
     builders = zheng_builders(large=True, seed0=seed)
     names = list(builders)
     # Two topologies per row, each as a (graph, results) pair, so the figure
@@ -5291,8 +5338,15 @@ def plot_zheng_large(lam_J=0.5, lam_B=0.5, alphas=(0.5, 1.0, 1.5, 2.0),
                                       n_iter_map=n_iter_map, metric=metric,
                                       signed=signed, map_schedule=map_schedule,
                                       engine=engine, n_pool=n_pool,
-                                      clean_seed=clean_seed,
+                                      clean_seed=clean_seed, ref=ref,
                                       recompute=recompute)
+        gcurves, gtau = (zheng_gibbs_spiking(name, builders[name], ((lam_J, lam_B),),
+                                             gibbs_sweeps=gsw, dt=dt, n_pool=n_pool,
+                                             ref_steps=gibbs_ref_steps,
+                                             ref_burn=gibbs_ref_burn, metric=metric,
+                                             n_real=n_real, signed=signed,
+                                             recompute=recompute)
+                         if include_gibbs else (None, None))
         row, pair = divmod(ri, per_row)
         ag, ax = axes[row, 2 * pair], axes[row, 2 * pair + 1]
         A = builders[name](0)
@@ -5307,7 +5361,7 @@ def plot_zheng_large(lam_J=0.5, lam_B=0.5, alphas=(0.5, 1.0, 1.5, 2.0),
         ag.set_yticks([])
         ag.set_title(f'{name}\n{G.number_of_nodes()} nodes, '
                      f'{G.number_of_edges()} edges', fontsize=11)
-        t = np.arange(curves.shape[-1])
+        t = np.linspace(0, 1, curves.shape[-1])   # normalized time
         for mi, m in enumerate(ms):
             ok = conv[0, mi]
             sel = curves[0, mi][ok] if ok.any() else curves[0, mi]
@@ -5318,29 +5372,290 @@ def plot_zheng_large(lam_J=0.5, lam_B=0.5, alphas=(0.5, 1.0, 1.5, 2.0),
             ax.fill_between(t, np.maximum(lo, logfloor) if logy else lo,
                             np.maximum(hi, logfloor) if logy else hi,
                             color=m['c'], alpha=0.18, lw=0)
+        if include_gibbs:
+            gt = gtau / gtau[-1]                   # normalized sweeps -> [0, 1]
+            mu, lo, hi = _band(gcurves[0], logy, logfloor, band=band)
+            ax.plot(gt, np.maximum(mu, logfloor) if logy else mu,
+                    color=gstyle['c'], lw=1.6, ls='-',
+                    label=gstyle['lab'] if ri == 0 else None)
+            ax.fill_between(gt, np.maximum(lo, logfloor) if logy else lo,
+                            np.maximum(hi, logfloor) if logy else hi,
+                            color=gstyle['c'], alpha=0.18, lw=0)
         if logy:
             ax.set_yscale('log')
             ax.set_ylim(logfloor, logtop)
         else:
             ax.set_ylim(-0.03, 1.03)
-        ax.set_xlim(0, curves.shape[-1] - 1)
+        ax.set_xlim(0, 1)
         ax.set_ylabel(_METRIC_LABEL[metric])
         if ri + per_row >= len(names):      # bottom-most panel of this column
-            ax.set_xlabel('Number of Iterations')
+            ax.set_xlabel('Normalized time')
     for k in range(len(names), nr * per_row):      # blank out any spare pair
         row, pair = divmod(k, per_row)
         axes[row, 2 * pair].axis('off')
         axes[row, 2 * pair + 1].axis('off')
     from matplotlib.lines import Line2D
     handles = [Line2D([0], [0], color=m['c'], lw=2.5, label=m['lab']) for m in ms]
+    if include_gibbs:
+        handles.append(Line2D([0], [0], color=gstyle['c'], lw=2.5, label=gstyle['lab']))
     handles += [Line2D([0], [0], color='0.35', lw=1.6, ls='--',
                        label='map did not reach a fixed point')]
     fig.tight_layout(rect=[0, 0, 1, 0.97])
     fig.legend(handles=handles, loc='lower center', ncol=3,
                bbox_to_anchor=(0.5, 1.005), frameon=False, fontsize=11)
     if save:
-        for ext in ('png', 'svg'):
+        for ext in ('png', 'svg', 'pdf'):
             fig.savefig(DATA_FOLDER + f'{fname}.{ext}', dpi=300, bbox_inches='tight')
+    return fig
+
+
+def count_fixed_points(kind, Jmat, Bvec, alpha=1.0, n_init=1000, n_corner=100,
+                       n_eig=100, eps=1.0, eig_eps=1.0, k_range=1.0,
+                       corner_val=4.0, n_iter=2000, tol=1e-10,
+                       cluster_tol=1e-2, conv_tol=1e-6, seed=0, seed_structured=False):
+    """Number of distinct stable fixed points the map (kind, alpha) reaches from
+    n_init random restarts. Three flavours of restart seed the states that pure
+    uniform restarts miss: n_corner 'corner' restarts pin a random subset of
+    nodes to +1 and another to -1 (rest random); n_eig 'eigenmode' restarts set
+    a uniform baseline K ~ U(-k_range, k_range) tilted along an eigenvector of
+    the connection matrix (the unstable directions), K + eig_eps * v; the rest
+    are uniform over the cube. MF is iterated Gauss-Seidel (coordinate descent,
+    so it cannot oscillate), FBP/LBP with the numba kernel; the converged
+    beliefs are clustered, two counting as one when they agree on every node to
+    within cluster_tol. Only restarts whose final residual is below conv_tol are
+    kept -- FBP has no Lyapunov function and oscillates where MF's spurious
+    attractors have gone Hopf-unstable, and those limit cycles are not fixed
+    points. So this is the count of stable fixed points. With seed_structured (small graphs only),
+    the restarts are exactly the undecided state q=1/2 plus every [+-1]^n corner
+    (all 2^n sign patterns -- faces, edges, staggered and uniform included), so the
+    seeding is exhaustive and deterministic (n_init, n_corner, n_eig are ignored
+    and one seed set suffices); every attractor with a corner in its basin is
+    found, and MF comes out as the complete top envelope of the FBP family."""
+    n = len(Bvec)
+    rng = np.random.default_rng(seed)
+    if seed_structured and 2 ** n <= 4096:           # exhaustive: q=1/2 + every [+-1]^n corner
+        corners = np.array(list(itertools.product((1.0, -1.0), repeat=n)))
+        tgt = np.vstack([np.full((1, n), np.nan), corners])   # row 0 = undecided (q=1/2)
+        n_init = tgt.shape[0]
+    else:
+        n_eig = min(n_eig, max(0, n_init - n_corner))
+        tgt = np.full((n_init, n), np.nan)           # node-space seed, nan => random
+        for s in range(min(n_corner, n_init)):       # corners: pin a random subset
+            pin = rng.random(n) < rng.uniform(0.3, 1.0)
+            tgt[s, pin] = rng.choice((-1.0, 1.0), int(pin.sum()))
+        if n_eig:                                    # uniform baseline along a mode
+            order = np.argsort(np.linalg.eigh(Jmat)[0])[::-1]   # most unstable first
+            V = np.linalg.eigh(Jmat)[1]
+            for e in range(n_eig):
+                v = V[:, order[e % n]] * rng.choice((-1.0, 1.0))
+                tgt[n_corner + e] = rng.uniform(-k_range, k_range) + eig_eps * v
+    sat = ~np.isnan(tgt)
+    if kind == 'mf':
+        m = rng.uniform(-eps, eps, (n_init, n))
+        m[sat] = np.clip(tgt[sat], -0.99, 0.99)
+        if seed_structured:
+            m[0] = 0.0                               # m=0 <=> q=1/2, stays put at B=0
+        for _ in range(n_iter):
+            m_prev = m.copy()
+            for i in range(n):                       # Gauss-Seidel, over restarts
+                m[:, i] = np.tanh(Bvec[i] + m @ Jmat[:, i])
+            if np.max(np.abs(m - m_prev)) < tol:
+                break
+        resid = np.max(np.abs(np.tanh(Bvec + m @ Jmat) - m), axis=1)   # fixed-point residual
+        qs = ((m + 1) / 2)[resid < conv_tol]
+    else:
+        qs = []
+        for s in range(n_init):
+            if seed_structured and s == 0:
+                M0 = np.zeros((n, n))                # messages=0 <=> q=1/2
+            else:
+                M0 = rng.uniform(-eps, eps, (n, n))
+                if sat[s].any():                     # drive receiver beliefs to the seed
+                    M0[:, sat[s]] = corner_val * np.tanh(tgt[s, sat[s]])
+            q, M = _fbp_kernel(Jmat, Bvec, float(alpha), M0, n_iter, tol, 0.5)
+            _, M2 = _fbp_kernel(Jmat, Bvec, float(alpha), M.copy(), 1, 0.0, 1.0)  # one full step
+            if np.max(np.abs(M2 - M)) < conv_tol:   # keep only converged fixed points
+                qs.append(q)                         # (FBP can oscillate; those are not FPs)
+        qs = np.array(qs).reshape(-1, n)
+    reps = []                                        # greedy clustering
+    for q in qs:
+        if not any(np.max(np.abs(q - r)) < cluster_tol for r in reps):
+            reps.append(q)
+    return len(reps)
+
+
+def plot_n_fixed_points(n=20, p=0.1, n_samples=100, lam1_grid=np.linspace(0, 2, 21),
+                        alphas=(0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=400,
+                        n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
+                        n_iter=2000, tol=1e-12, seed=0, recompute=False,
+                        save=True, fname='n_fixed_points_n20_i400', folder_save=ZHENG_DIR):
+    """Average number of stable fixed points of each variational algorithm as
+    the ferromagnetic coupling scale lam1 grows, over n_samples random PGMs
+    (fresh Erdos-Renyi graph, n nodes, edge prob p). Per sample one disorder
+    pattern is drawn and scaled by lam1, so each sample's curve is monotone:
+    couplings J_ij = lam1 * U_ij, U_ij ~ U[0,1] on the edges, fields
+    lam_B * U[-1,1] (lam_B=0 is the clean zero-field ferromagnet).
+
+    Below an algorithm's threshold the only fixed point is the undecided q=1/2
+    state (count 1); above it the map bifurcates into the two polarised states
+    (count ~2). That proliferation is the variational fingerprint of the
+    posterior turning multimodal -- the same modes a single Gibbs chain must
+    bridge, and cannot in finite time."""
+    if lam1_grid is None:
+        lam1_grid = np.linspace(0.0, 1.0, 21)
+    ms = [m for m in _susc_methods(alphas) if m['kind'] != 'exact']
+    os.makedirs(folder_save, exist_ok=True)
+    stem = (f'{fname}_n{n}_p{p:g}_S{n_samples}_init{n_init}c{n_corner}e{n_eig}'
+            f'_lamB{lam_B:g}_lam{lam1_grid[-1]:g}_grid{len(lam1_grid)}')
+    f_c = folder_save + stem + '.npy'
+    print(f_c)
+    if not recompute and os.path.exists(f_c):
+        counts = np.load(f_c)
+    else:
+        counts = np.full((len(lam1_grid), len(ms), n_samples), np.nan)
+        for r in tqdm(range(n_samples), desc='fixed points'):
+            rng = np.random.default_rng(seed * n_samples + r)
+            A = np.triu((rng.random((n, n)) < p).astype(float), 1)
+            theta = A + A.T
+            U = np.triu(rng.uniform(0.0, 1.0, (n, n)), 1); U = U + U.T  # unit draw
+            Bv = lam_B * rng.uniform(-1.0, 1.0, n)
+            for li, lam1 in enumerate(lam1_grid):
+                Jm = theta * (lam1 * U)
+                for mi, m in enumerate(ms):
+                    counts[li, mi, r] = count_fixed_points(
+                        m['kind'], Jm, Bv, alpha=m['alpha'], n_init=n_init,
+                        n_corner=n_corner, n_eig=n_eig, eps=eps, n_iter=n_iter,
+                        tol=tol, cluster_tol=cluster_tol, seed=r)
+        np.save(f_c, counts)
+        print(f'saved {f_c}  {counts.shape}')
+    mean = np.nanmean(counts, axis=2)
+    sem = np.nanstd(counts, axis=2) / np.sqrt(counts.shape[2])
+    fig, ax = plt.subplots(figsize=(4.2, 3.4))
+    for mi, m in enumerate(ms):
+        ax.plot(lam1_grid, mean[:, mi], color=m['c'], ls=m['ls'], lw=2.0,
+                label=m['lab'])
+        ax.fill_between(lam1_grid, mean[:, mi] - sem[:, mi],
+                        mean[:, mi] + sem[:, mi], color=m['c'], alpha=0.18, lw=0)
+    ax.set_xlabel(r'coupling scale $\lambda_1$')
+    ax.set_ylabel('Avg. # of fixed points')
+    ax.set_title(f'Erdos-Renyi, {n} nodes, $p$={p:g} '
+                 f'({n_samples} samples)', fontsize=16)
+    ax.spines['right'].set_visible(False); ax.spines['top'].set_visible(False)
+    ax.legend(frameon=False, fontsize=14)
+    # ax.set_yscale('log')
+    fig.tight_layout()
+    if save:
+        for ext in ('png', 'pdf'):
+            fig.savefig(DATA_FOLDER + f'{fname}.{ext}', dpi=400, bbox_inches='tight')
+    return fig
+
+
+def fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
+                             alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER, B=0.0,
+                             cluster_tol=1e-2, n_iter=3000, tol=1e-12,
+                             recompute=False, folder_save=DATA_FOLDER):
+    """Number of fixed points vs coupling J for each algorithm on the Necker cube,
+    cached as a (len(j_grid), n_methods) array.
+
+    MF and FBP at each alpha (alpha=1 is loopy BP), seeded exhaustively from q=1/2 and
+    all [+-1]^8 corners; only converged fixed points are counted. MF proliferates
+    spurious percepts as J grows while loopy/high-alpha BP stay near the two percepts
+    (+ the undecided state) -- the fingerprint that distinguishes the algorithms."""
+    ms = _zheng_methods(alphas)                      # mf + fbp(alpha), no 'exact'
+    os.makedirs(folder_save, exist_ok=True)
+    stem = ('n_fixed_points_necker_xall_J{:g}_grid{}_a{}'
+            .format(j_grid[-1], len(j_grid),
+                    '-'.join('{:g}'.format(a) for a in alphas)))
+    f_c = folder_save + stem + '.npy'
+    if not recompute and os.path.exists(f_c):
+        return np.load(f_c), ms, j_grid
+    Bv = np.full(theta.shape[0], B)
+    counts = np.full((len(j_grid), len(ms)), np.nan)
+    for ji, j in enumerate(tqdm(j_grid, desc='fixed points (cube)')):
+        Jm = theta * j
+        for mi, m in enumerate(ms):
+            counts[ji, mi] = count_fixed_points(
+                m['kind'], Jm, Bv, alpha=m['alpha'], n_iter=n_iter, tol=tol,
+                cluster_tol=cluster_tol, seed_structured=True)
+    np.save(f_c, counts)
+    print('saved {}  {}'.format(f_c, counts.shape))
+    return counts, ms, j_grid
+
+
+def plot_fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
+                                  alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER,
+                                  recompute=False, save=True,
+                                  fname='n_fixed_points_necker', **kw):
+    """Number of fixed points vs J on the Necker cube, one line per algorithm (MF and
+    FBP at several alpha). Reads/creates the cache via fixed_points_vs_J_necker."""
+    counts, ms, j_grid = fixed_points_vs_J_necker(
+        j_grid=j_grid, alphas=alphas, theta=theta, recompute=recompute, **kw)
+    fig, ax = plt.subplots(figsize=(4.6, 3.6))
+    for mi, m in enumerate(ms):
+        ax.plot(j_grid, counts[:, mi], color=m['c'], ls=m['ls'], lw=2.0, label=m['lab'])
+    ax.set_xlabel('coupling $J$'); ax.set_ylabel('number of fixed points')
+    ax.set_title('Necker cube: fixed points vs $J$')
+    ax.spines['right'].set_visible(False); ax.spines['top'].set_visible(False)
+    ax.legend(frameon=False, fontsize=11)
+    fig.tight_layout()
+    if save:
+        for ext in ('png', 'pdf'):
+            fig.savefig(DATA_FOLDER + '{}.{}'.format(fname, ext), dpi=400, bbox_inches='tight')
+    return fig
+
+
+def fixed_points_grid_necker(j_grid=np.round(np.arange(0.1, 2.51, 0.05), 3),
+                             alpha_grid=np.round(np.arange(0.05, 2.01, 0.05), 3),
+                             theta=THETA_NECKER, B=0.0, cluster_tol=1e-2, n_iter=3000,
+                             tol=1e-12, recompute=False, folder_save=DATA_FOLDER):
+    """Number of belief fixed points of FBP over a (J, alpha) grid, cached.
+
+    One count_fixed_points call per cell (FBP kernel; alpha->0 is the mean-field limit,
+    alpha=1 loopy BP), seeded exhaustively from q=1/2 and all [+-1]^8 corners. Returns
+    (counts (len(j),len(alpha)), j_grid, alpha_grid). The count falls monotonically as
+    alpha grows -- proliferation at small alpha / strong J, collapse to the single
+    undecided state at large alpha."""
+    os.makedirs(folder_save, exist_ok=True)
+    stem = ('nfp_grid_necker_xall_J{:g}g{}_a{:g}g{}'
+            .format(j_grid[-1], len(j_grid), alpha_grid[-1], len(alpha_grid)))
+    f_c = folder_save + stem + '.npy'
+    if not recompute and os.path.exists(f_c):
+        return np.load(f_c), j_grid, alpha_grid
+    Bv = np.full(theta.shape[0], B)
+    counts = np.full((len(j_grid), len(alpha_grid)), np.nan)
+    for ji, j in enumerate(tqdm(j_grid, desc='fp grid (cube)')):
+        Jm = theta * j
+        for ai, a in enumerate(alpha_grid):
+            counts[ji, ai] = count_fixed_points(
+                'fbp', Jm, Bv, alpha=float(a), n_iter=n_iter, tol=tol,
+                cluster_tol=cluster_tol, seed_structured=True)
+    np.save(f_c, counts)
+    print('saved {}  {}'.format(f_c, counts.shape))
+    return counts, j_grid, alpha_grid
+
+
+def plot_fixed_points_grid_necker(j_grid=np.round(np.arange(0.1, 2.51, 0.05), 3),
+                                  alpha_grid=np.round(np.arange(0.05, 2.01, 0.05), 3),
+                                  recompute=False, save=True,
+                                  fname='nfp_grid_necker', **kw):
+    """Heatmap of the FBP belief-fixed-point count over (J, alpha), Necker cube.
+
+    Shows the alpha-dependence continuously: a proliferating corner (small alpha, large
+    J, mean-field-like), the single-count region at large alpha (over-smoothed, no
+    bistability), and the loopy-BP line alpha=1 threading the moderate-count band."""
+    counts, j_grid, alpha_grid = fixed_points_grid_necker(
+        j_grid=j_grid, alpha_grid=alpha_grid, recompute=recompute, **kw)
+    fig, ax = plt.subplots(figsize=(5.4, 4.2))
+    im = ax.pcolormesh(j_grid, alpha_grid, counts.T, cmap='viridis', shading='nearest')
+    ax.axhline(1.0, color='w', ls='--', lw=1.4)
+    ax.text(j_grid[1], 1.04, 'LBP', color='w', fontsize=11)
+    cb = fig.colorbar(im, ax=ax); cb.set_label('number of fixed points')
+    ax.set_xlabel('coupling $J$'); ax.set_ylabel(r'FBP exponent $\alpha$')
+    ax.set_title('Necker cube: fixed points over $(J,\\alpha)$')
+    fig.tight_layout()
+    if save:
+        for ext in ('png', 'pdf'):
+            fig.savefig(DATA_FOLDER + '{}.{}'.format(fname, ext), dpi=400, bbox_inches='tight')
     return fig
 
 
@@ -5872,18 +6187,34 @@ if __name__ == "__main__":
     ZHENG_TOPO = ('chain', 'single loop', 'grid', 'fully connected', 'Necker cube')
     ZHENG_SET = ((0.1, 0.1), (1.0 , 0.1), (0.1, 1.0), (1.0, 1.0))
 
-    plot_zheng_style(n=8, topologies=ZHENG_TOPO, settings=ZHENG_SET,
-                      n_iterations=700, dt=0.1, metric='abs', n_real=50,
-                      engine='spiking', n_pool=10, map_schedule='parallel',
-                      clean_seed=False, fname='zheng_1seed_spiking',
-                      recompute=False, ref='attractor')
+    # plot_zheng_style(n=8, topologies=ZHENG_TOPO, settings=ZHENG_SET,
+    #                   n_iterations=700, dt=0.1, metric='abs', n_real=50,
+    #                   engine='spiking', n_pool=10, map_schedule='parallel',
+    #                   clean_seed=False, fname='zheng_1seed_spiking',
+    #                   recompute=False, ref='attractor')
 
 
-    plot_zheng_style(n=8, topologies=ZHENG_TOPO, settings=ZHENG_SET,
-                      n_iterations=700, dt=0.1, metric='abs', n_real=50,
-                      engine='dynamics', n_pool=10, map_schedule='parallel',
-                      clean_seed=False, fname='zheng_1seed_dynamics',
-                      recompute=False, ref='map')
+    # plot_zheng_style(n=8, topologies=ZHENG_TOPO, settings=ZHENG_SET,
+    #                   n_iterations=700, dt=0.1, metric='abs', n_real=50,
+    #                   engine='dynamics', n_pool=10, map_schedule='parallel',
+    #                   clean_seed=False, fname='zheng_1seed_dynamics',
+    #                   recompute=False, ref='map')
+    # plt.close('all')
+    
+    # plot_zheng_large(n_iterations=700, dt=0.1, metric='abs', n_real=50,
+    #                   engine='spiking', n_pool=10, map_schedule='parallel',
+    #                   clean_seed=False, fname='zheng_large_spiking',
+    #                   recompute=False, band='sem', ref='attractor',
+    #                   gibbs_sweeps=1000)
+    plot_n_fixed_points(n=20, p=0.1, n_samples=100, lam1_grid=np.linspace(0, 2, 21),
+                    alphas=(0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=400,
+                    n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
+                    n_iter=2000, tol=1e-12, seed=0, recompute=False,
+                    save=True, fname='n_fixed_points_n20_i400')
+    plot_fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
+                                  alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER,
+                                  recompute=False, save=True,
+                                  fname='n_fixed_points_necker')
 
     # plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
     #                     n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1, tau_leak=4)
