@@ -1963,6 +1963,703 @@ def plot_transitions(j_list=(0.6, 1.3), b=0, theta=THETA, recompute=False):
     return figA, figB, figC, figD
 
 
+def hmc_paths(j, sigma, n_paths=480, T=12, dt=0.02, n_iter=4600, seed=1,
+              theta=THETA, recompute=False):
+    """
+    Path-space HMC ensemble of mean-field transition paths at noise sigma.
+
+    Samples bridges of the mean-field SDE dx = (tanh(J theta x) - x) dt + sigma dW,
+    pinned from the all-down to the all-up well, by Hamiltonian Monte Carlo on the
+    Onsager-Machlup action with a Fourier (DST) mass matrix. Seeded from the zero-noise
+    lambda=-3 MAP (cached_bent_map), so low-sigma ensembles resolve the bend. Returns
+    (n_paths, T/dt - 1, n_nodes) in mean-spin units, cached as full_J{j}_s{sigma}_r{seed}.
+    Direct SDE switches (cached_mf) are too rare below sigma ~ 0.3; hence the bridges.
+    """
+    from scipy.fft import dst, idst
+
+    def fn():
+        A = theta * 1.0; nn = A.shape[0]; n = int(round(T / dt))
+        seed_map = cached_bent_map(j, theta=theta)              # (numiters, n_nodes)
+        xs = np.abs(seed_map).max()
+        idx = np.linspace(0, len(seed_map) - 1, n - 1)
+        base = np.array([np.interp(idx, np.arange(len(seed_map)), seed_map[:, k])
+                         for k in range(nn)]).T                 # (n-1, n_nodes)
+        rng = np.random.default_rng(int(1000 * j + 100 * sigma) + 77 * seed)
+        C = n_paths; sm = 2 * sigma
+        X = np.repeat(base[None], C, 0)
+        e0 = np.full((C, 1, nn), -xs); e1 = -e0
+        lam = (dt / sm ** 2) * ((2 - 2 * np.cos(np.pi * np.arange(1, n) / n)) / dt ** 2 + 4.)
+        mass = lambda v, p: idst(dst(v, 1, axis=1, norm='ortho') * lam[None, :, None] ** p,
+                                 1, axis=1, norm='ortho')
+
+        def energy(X):
+            Z = np.concatenate([e0, X, e1], 1); h = np.tanh(j * Z[:, :-1] @ A)
+            r = np.diff(Z, axis=1) / dt - h + Z[:, :-1]
+            G = np.zeros_like(Z); G[:, 1:] += r
+            G[:, :-1] += -r + dt * r - dt * j * ((1 - h * h) * r) @ A
+            return .5 * dt * (r ** 2).sum((1, 2)) / sm ** 2, G[:, 1:-1] / sm ** 2
+
+        u, Gr = energy(X); eps = .25
+        for it in range(n_iter):
+            P = mass(rng.normal(size=X.shape), .5)
+            K = .5 * (P * mass(P, -1)).sum((1, 2)); Y = X; Gy = Gr; Q = P
+            for _ in range(rng.integers(4, 12)):
+                Q = Q - .5 * eps * Gy; Y = Y + eps * mass(Q, -1); v, Gy = energy(Y)
+                Q = Q - .5 * eps * Gy
+            ok = np.log(rng.random(C)) < u + K - v - .5 * (Q * mass(Q, -1)).sum((1, 2))
+            X = np.where(ok[:, None, None], Y, X); Gr = np.where(ok[:, None, None], Gy, Gr)
+            u = np.where(ok, v, u)
+            if it < 600:
+                eps *= 1.03 if ok.mean() > .75 else .97
+        return X.astype('f4')
+    return cached('full_J{:g}_s{:g}_r{}'.format(j, sigma, seed), fn, recompute)
+
+
+def plot_switch_eigengrid(j=2.0, sigma=0.1, dt=0.02, n_show=40, theta=THETA):
+    """
+    Switches in every eigendirection: 4x4 grid of sampled paths plus the
+    RMS-projection-per-eigenvector panel, at noise sigma.
+
+    Loads the sampled ensemble (full_J{j}_s{sigma}_r*.npy, mean spin, (N, T, n)); mu is
+    the mean spin and the crossing is the last mu < 0. Diagonal cells: each eigenmode
+    (lambda=3, 1, -1, -3) vs time from crossing. Lower triangle: the (col, row) eigenplane
+    of each path, climb (before crossing, red) / descent (after, orange), over the squared
+    mean-field drift, with the zero-noise lambda=-3 MAP (cached_bent_map, black). Large
+    panel: RMS projection of each eigengroup vs mu (climb < 0 < descent) -- the bend is
+    the lambda=-3 peak on the climb side, with lambda=1 small until the descent.
+    """
+    from matplotlib.lines import Line2D
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    pre = 'full_J{:g}_s{:g}_r'.format(j, sigma)
+    paths = np.concatenate([np.load(DATA_FOLDER + f) for f in sorted(os.listdir(DATA_FOLDER))
+                            if f.startswith(pre)])
+    w, V = np.linalg.eigh(theta * 1.0); o = np.argsort(-w); V = V[:, o]
+    reps = [0, 1, 4, 7]; groups = [[0], [1, 2, 3], [4, 5, 6], [7]]
+    labs = [3, 1, -1, -3]; lim = [3.05, 1.4, 1.4, 1.4]
+    P = paths @ V                                           # (N, T, n)
+    mu = paths.mean(2); n_t = paths.shape[1]; t = np.arange(n_t)
+    k0 = np.array([np.where(m < 0)[0][-1] for m in mu])
+    climb = t[None] <= k0[:, None]
+    mp = cached_bent_map(j, theta=theta); mu_ref = mp.mean(1); ref3 = np.abs(mp @ V[:, 7])
+
+    cen = np.arange(-.9, .91, .1); rms = np.zeros((4, len(cen)))
+    for i, c in enumerate(cen):
+        side = climb if c < -1e-9 else (~climb if c > 1e-9 else np.ones_like(climb))
+        sel = (np.abs(mu - c) < .05) & side
+        for g, ix in enumerate(groups):
+            rms[g, i] = np.sqrt((P[sel][:, ix] ** 2).mean())
+
+    def drift(x, y, vx, vy):                               # |tanh(J theta m) - m| over a plane
+        m = x[..., None] * vx + y[..., None] * vy
+        return np.sqrt(((np.tanh(j * m @ theta) - m) ** 2).sum(-1))
+
+    plt.rcParams.update({'axes.spines.top': False, 'axes.spines.right': False})
+    rng = np.random.default_rng(0); sel = rng.permutation(len(paths))[:n_show]
+    c1, c2 = '#ff5a4d', '#ffb000'
+    fig, ax = plt.subplots(4, 4, figsize=(15, 14))
+    for i in range(4):
+        for k in range(4):
+            B = ax[i, k]
+            if i == k:
+                for q in sel:
+                    B.plot((t - k0[q]) * dt, P[q, :, reps[i]], lw=.6, alpha=.35, color='gray')
+                B.set_xlim(-4, 4); B.set_ylim(-lim[i], lim[i]); B.axvline(0, color='k', lw=.7, ls=':')
+                B.set_xlabel(r'time from crossing ($\tau$)'); B.set_ylabel(r'$\lambda=%d$' % labs[i])
+            elif i > k:
+                x, y = np.meshgrid(np.linspace(-lim[k], lim[k], 70), np.linspace(-lim[i], lim[i], 70))
+                B.contourf(x, y, drift(x, y, V[:, reps[k]], V[:, reps[i]]), levels=22, cmap='Blues_r')
+                for q in sel:
+                    g = k0[q]
+                    B.plot(P[q, :g + 1, reps[k]], P[q, :g + 1, reps[i]], color=c1, lw=.6, alpha=.55)
+                    B.plot(P[q, g:, reps[k]], P[q, g:, reps[i]], color=c2, lw=.6, alpha=.55)
+                for s in ((1, -1) if i == 3 else (1,)):
+                    B.plot(mp @ V[:, reps[k]], s * (mp @ V[:, reps[i]]), 'k', lw=2.3)
+                B.set_xlim(-lim[k], lim[k]); B.set_ylim(-lim[i], lim[i])
+                B.set_xlabel(r'$\lambda=%d$' % labs[k]); B.set_ylabel(r'$\lambda=%d$' % labs[i])
+            else:
+                B.axis('off')
+    ax[0, 1].legend(handles=[Line2D([], [], color=c1, lw=2.5, label='climb (before crossing)'),
+                             Line2D([], [], color=c2, lw=2.5, label='descent (after crossing)'),
+                             Line2D([], [], color='k', lw=2.5, label='zero-noise path')],
+                    frameon=False, loc='center', fontsize=12)
+    gs = ax[0, 0].get_subplotspec().get_gridspec(); C = fig.add_subplot(gs[0:2, 2:4])
+    for g, c in zip((1, 2, 3), ('seagreen', 'royalblue', 'firebrick')):
+        C.plot(cen, rms[g], 'o-', color=c, lw=2.5, ms=5, label=r'$\lambda=%d$' % labs[g])
+    C.plot(mu_ref, ref3, 'k--', lw=2, label=r'$\lambda=-3$, zero noise')
+    C.axvline(0, color='k', lw=.7, ls=':'); C.set_ylim(0, 1.05)
+    C.set_xlabel(r'magnetization $\mu$ (climb < 0 < descent)')
+    C.set_ylabel('RMS projection per eigenvector'); C.legend(frameon=False)
+    C.spines['right'].set_visible(False); C.spines['top'].set_visible(False)
+    fig.suptitle(r'Switches in every eigendirection, J = %g, $\sigma$ = %g (sampled paths)'
+                 % (j, sigma), y=.99)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_switch_eigengrid_J{:g}_s{:g}.png'.format(j, sigma), dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_switch_eigengrid_J{:g}_s{:g}.pdf'.format(j, sigma), bbox_inches='tight')
+    return fig
+
+
+def plot_bend_low_noise(j=2.0, sigmas=(0.3, 0.2, 0.1), theta=THETA):
+    """
+    The lambda=-3 bend of the mean-field switch across noise sigma (sampled paths).
+
+    Loads p_J{j}_s{sigma}.npy = (N, T, 2) [mu, lambda=-3 projection]. Top row: sampled
+    climbs (mu: - -> +), coloured by the sign of the leading bend, with the zero-noise
+    lambda=-3 MAP overlaid (+/-). Bottom row: histogram of the bend at mu ~ -0.35 (climb)
+    vs +0.35 (descent). The bend sharpens toward the zero-noise MAP as sigma falls.
+    """
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    w, V = np.linalg.eigh(theta * 1.0); o = np.argsort(-w); V = V[:, o]
+    mp = cached_bent_map(j, theta=theta); mu_ref = mp.mean(1); d_ref = np.abs(mp @ V[:, 7])
+
+    def climb(paths):
+        out = []
+        for y in paths:
+            m = y[:, 0]; k = np.where(m < 0)[0][-1]
+            a = np.where(m[:k] < -.9)[0]; a = a[-1] if len(a) else 0
+            b = np.where(m[k:] > .9)[0]; b = k + b[0] if len(b) else len(m) - 1
+            out.append((y[a:b + 1], k - a))
+        return out
+
+    def pm(paths, x0=-.35):
+        r = []
+        for y, k in climb(paths):
+            s = y[:k + 1] if x0 < 0 else y[k + 1:]; msk = np.abs(s[:, 0] - x0) < .1
+            if msk.any():
+                r.append(s[msk, 1].mean())
+        return np.array(r)
+
+    data = {s: np.load(DATA_FOLDER + 'p_J{:g}_s{:g}.npy'.format(j, s)) for s in sigmas}
+    plt.rcParams.update({'axes.spines.top': False, 'axes.spines.right': False})
+    fig, ax = plt.subplots(2, len(sigmas), figsize=(4.3 * len(sigmas), 7.6), sharey='row')
+    rng = np.random.default_rng(1)
+    for c, s in enumerate(sigmas):
+        paths = data[s]; A = ax[0, c]
+        for y, _ in climb([paths[i] for i in rng.permutation(len(paths))[:40]]):
+            A.plot(y[:, 0], y[:, 1], lw=.7, alpha=.4,
+                   color='firebrick' if pm([y])[:1].sum() > 0 else 'royalblue')
+        for g in (1, -1):
+            A.plot(mu_ref, g * d_ref, 'k', lw=2.5, label='zero-noise path' if g > 0 else None)
+        A.set_xlim(-.9, .9); A.set_ylim(-1.6, 1.6); A.set_xlabel(r'magnetization $\mu$')
+        A.set_title(r'$\sigma$ = %g' % s)
+        B = ax[1, c]; e = np.linspace(-1.5, 1.5, 31)
+        B.hist(pm(paths), e, density=True, color='firebrick', alpha=.55, label=r'climb, $\mu\approx-0.35$')
+        B.hist(pm(paths, .35), e, density=True, histtype='step', color='gray', lw=2, label=r'descent, $\mu\approx+0.35$')
+        tval = np.interp(-.35, mu_ref, d_ref)
+        for g in (1, -1):
+            B.plot([g * tval] * 2, [0, 7], 'k--', lw=2)
+        B.set_xlabel(r'$\lambda=-3$ projection'); B.set_ylim(0, 7)
+    ax[0, 0].set_ylabel(r'$\lambda=-3$ projection'); ax[1, 0].set_ylabel('density (one value per switch)')
+    ax[0, 0].legend(frameon=False, fontsize=11, loc='upper right')
+    ax[1, 0].legend(frameon=False, fontsize=11, loc='upper center')
+    fig.suptitle('Switches of the mean-field cube at J = %g' % j)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_bend_low_noise_J{:g}.png'.format(j), dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_bend_low_noise_J{:g}.pdf'.format(j), bbox_inches='tight')
+    return fig
+
+
+def cube_messages(theta):
+    """
+    Directed-edge structure for fractional belief propagation on the graph.
+
+    Returns, for the E directed edges i->j: in_edges (E, deg-1) the incoming edges
+    k->i with k != j, node_in (n, deg) all incoming edges per node, and rev (E,) the
+    index of the reverse edge j->i. The FBP cavity keeps a 1-alpha fraction of the
+    reverse message, so the cavity field is sum_{k!=j} u_{k->i} + (1-alpha) u_{j->i}
+    = (field into i) - alpha u_{j->i}; alpha=1 drops it (loopy BP), alpha->0 is mean field.
+    """
+    nbr = [np.where(theta[i])[0] for i in range(theta.shape[0])]
+    edges = [(i, int(k)) for i in range(theta.shape[0]) for k in nbr[i]]
+    eidx = {e: ii for ii, e in enumerate(edges)}
+    in_edges = np.array([[eidx[(int(k), i)] for k in nbr[i] if k != j] for i, j in edges])
+    node_in = np.array([[eidx[(int(k), i)] for k in nbr[i]] for i in range(theta.shape[0])])
+    rev = np.array([eidx[(j, i)] for i, j in edges])
+    return in_edges, node_in, rev
+
+
+@njit(cache=True)
+def fbp_chain(j, b, alpha, noise, tau, n_steps, dt, in_edges, node_in, rev, seed):
+    """
+    Noisy fractional-BP message flow, returned as node spins (n_steps, n).
+
+    Cavity update u_{i->j} = (1/alpha) atanh(tanh(alpha J) tanh(b + h_{i->j})) with the
+    FBP cavity field h_{i->j} = sum_{k!=j} u_{k->i} + (1-alpha) u_{j->i}, integrated as
+    du = (update - u) dt / tau + noise dW. alpha=1 is loopy BP, alpha->0 is mean field.
+    Node spin m_i = tanh(b + sum_{k} u_{k->i}).
+    """
+    np.random.seed(seed)
+    E = in_edges.shape[0]
+    n = node_in.shape[0]
+    u = np.random.randn(E) * 0.1
+    out = np.empty((n_steps, n), dtype=np.float32)
+    c = noise * np.sqrt(dt / tau)
+    tj = np.tanh(alpha * j)
+    for t in range(n_steps):
+        for e in range(E):
+            s = b + (1.0 - alpha) * u[rev[e]]
+            for a in range(in_edges.shape[1]):
+                s += u[in_edges[e, a]]
+            x = tj * np.tanh(s)
+            f = (0.5 / alpha) * np.log((1 + x) / (1 - x))
+            u[e] = u[e] + dt * (f - u[e]) / tau + c * np.random.randn()
+        for i in range(n):
+            h = b
+            for a in range(node_in.shape[1]):
+                h += u[node_in[i, a]]
+            out[t, i] = np.tanh(h)
+    return out
+
+
+def fbp_switches(j, alpha, b=0, noise=0.4, tau=0.05, dt=1e-2, t_end=200000, n_chains=10,
+                 max_switches=400, steps_back=250, steps_front=250, w_smooth=1000, theta=THETA):
+    """Collect node-spin windows around spontaneous up-switches of the noisy FBP flow."""
+    in_edges, node_in, rev = cube_messages(theta)
+    n_steps = int(t_end / dt)
+    cap = max_switches // n_chains + 1
+
+    def one_chain(seed):
+        m = fbp_chain(float(j), float(b), float(alpha), float(noise), float(tau),
+                      n_steps, float(dt), in_edges, node_in, rev, seed)
+        return subsample(switch_windows(m, m.mean(1), steps_back, steps_front, w_smooth), cap)
+    out = Parallel(n_jobs=3)(delayed(one_chain)(s) for s in range(n_chains))
+    out = [w for w in out if len(w)]
+    return np.concatenate(out, axis=0) if out else np.empty((0, steps_back + steps_front, theta.shape[0]))
+
+
+def cached_fbp(j, alpha, noise=0.4, recompute=False, theta=THETA, **kw):
+    """FBP switch windows at (j, alpha, noise), saved to / loaded from DATA_FOLDER."""
+    return cached('sw_fbp_j{}_a{}_n{}'.format(j, alpha, noise),
+                  lambda: fbp_switches(j, alpha, noise=noise, theta=theta, **kw), recompute)
+
+
+def crossing_group_rms(windows, V, groups):
+    """RMS over switches of each eigengroup's projection norm at the mu=0 crossing."""
+    if len(windows) == 0:
+        return {k: np.nan for k in groups}
+    P = np.array([w[np.argmin(np.abs(w.mean(1)))] @ V for w in windows])   # (n_sw, n)
+    return {k: np.sqrt((P[:, ix] ** 2).sum(1).mean()) for k, ix in groups.items()}
+
+
+def plot_projection_vs_alpha(js=(0.8, 1.0, 1.2, 1.3), alphas=(0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5),
+                             noise=0.5, theta=THETA, include_mf=True, recompute=False, **kw):
+    """
+    Transition route vs the FBP exponent alpha: RMS projection of each eigengroup at
+    the crossing, for FBP switches, with Gibbs (alpha-independent) dashed and mean field
+    (the alpha -> 0 limit of FBP) as a star at alpha = 0.
+
+    One panel per coupling J. Solid lines = FBP (lambda=1 face, lambda=-1, lambda=-3
+    bipartite); dashed = Gibbs at the same J; stars = MF switches. Tests whether raising
+    alpha turns the FBP switch route from the mean-field-like lambda=-3 bend toward the
+    honest lambda=1 (domain-wall) crossing that Gibbs takes.
+    """
+    from matplotlib.lines import Line2D
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    w, V = np.linalg.eigh(theta * 1.0); o = np.argsort(-w); V = V[:, o]
+    groups = {1: [1, 2, 3], -1: [4, 5, 6], -3: [7]}
+    colors = {1: 'seagreen', -1: 'royalblue', -3: 'firebrick'}
+    fig, ax = plt.subplots(1, len(js), figsize=(5 * len(js), 4.5), sharey=True)
+    ax = np.atleast_1d(ax)
+    for c, j in enumerate(js):
+        gc = crossing_group_rms(cached_gibbs(j, theta=theta), V, groups)
+        mc = crossing_group_rms(cached_mf(j, theta=theta), V, groups) if include_mf else None
+        fb = {k: [] for k in groups}
+        for al in alphas:
+            cc = crossing_group_rms(cached_fbp(j, al, noise=noise, theta=theta,
+                                               recompute=recompute, **kw), V, groups)
+            for k in groups:
+                fb[k].append(cc[k])
+        for k in groups:
+            ax[c].plot(alphas, fb[k], 'o-', color=colors[k], lw=2.2)
+            ax[c].axhline(gc[k], color=colors[k], ls='--', lw=1.8)
+            if include_mf:
+                ax[c].plot(0, mc[k], marker='*', ms=15, color=colors[k], ls='none')
+        ax[c].axvline(1.0, color='gray', ls=':', alpha=0.6)
+        ax[c].set_xlim(-0.12 if include_mf else min(alphas) - 0.05, max(alphas) + 0.05)
+        ax[c].set_title('J = %g' % j)
+        ax[c].set_xlabel(r'FBP exponent $\alpha$')
+        ax[c].spines['right'].set_visible(False); ax[c].spines['top'].set_visible(False)
+    ax[0].set_ylabel('RMS projection at crossing')
+    handles = [Line2D([], [], color=colors[k], lw=2.2, label=r'$\lambda=%d$' % k) for k in groups]
+    handles += [Line2D([], [], color='gray', ls='--', lw=1.8, label='Gibbs'),
+                Line2D([], [], color='gray', marker='*', ms=12, ls='none', label=r'MF ($\alpha\to0$)')]
+    ax[0].legend(handles=handles, frameon=False, fontsize=10)
+    fig.suptitle('Transition route vs FBP exponent (solid FBP, dashed Gibbs, star MF)', y=1.02)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_projection_vs_alpha.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_projection_vs_alpha.pdf', bbox_inches='tight')
+    return fig
+
+
+def fbp_percept(j, alpha, in_edges, rev, sign, n_iter=3000):
+    """Stable FBP percept message vector (sign=+1 up, -1 down), by iterating the map."""
+    u = sign * np.full(in_edges.shape[0], 2.0)
+    tj = np.tanh(alpha * j)
+    for _ in range(n_iter):
+        s = (1 - alpha) * u[rev] + u[in_edges].sum(1)
+        u = np.arctanh(tj * np.tanh(s)) / alpha
+    return u
+
+
+def fbp_map(j, alpha, eps=0.8, numiters=500, dt=5e-3, theta=THETA):
+    """
+    FBP minimum-action switch path (MAP), as node spins (numiters, n).
+
+    Minimizes the Onsager-Machlup action of the message flow dM/dt = F(M) - M, pinned
+    at the two FBP percept fixed points, from a lambda=-3 kicked seed and from the
+    diagonal seed; returns whichever path has the lower action. Node spins are the
+    marginals m_i = tanh(sum_k u_{k->i}). alpha->0 recovers the mean-field MAP, alpha=1
+    is loopy BP. The MAP shape is independent of the noise/relaxation scale (time units).
+    """
+    import torch
+    in_edges, node_in, rev = cube_messages(theta)
+    E = in_edges.shape[0]
+    w, v = np.linalg.eigh(theta * 1.)
+    stag = v[:, 0]                                   # lambda=-3 node vector (staggered)
+    src = np.array([i for i in range(theta.shape[0]) for _ in range(int(theta[i].sum()))])
+    IE, RV = torch.tensor(in_edges), torch.tensor(rev)
+    tj = np.tanh(alpha * j)
+    up = fbp_percept(j, alpha, in_edges, rev, +1.)
+    dn = fbp_percept(j, alpha, in_edges, rev, -1.)
+    ends = torch.tensor(np.stack([dn, up]))
+
+    def fun(y):
+        y = torch.tensor(y, requires_grad=True)
+        u = torch.cat([ends[:1], y.reshape(numiters - 2, E), ends[1:]])
+        s = (1 - alpha) * u[:, RV] + u[:, IE].sum(-1)
+        drift = torch.atanh(tj * torch.tanh(s)) / alpha - u
+        r = (u[1:] - u[:-1]) / dt - 0.5 * (drift[1:] + drift[:-1])
+        a = 0.5 * (r ** 2).sum() * dt
+        a.backward()
+        return a.item(), y.grad.numpy().ravel()
+
+    line = np.linspace(dn, up, numiters)
+    bump = eps * stag[src] * np.sin(np.pi * np.linspace(0, 1, numiters))[:, None]
+    best, lo = None, np.inf
+    for s0 in ((line + bump)[1:-1], line[1:-1]):     # kicked, then diagonal
+        res = minimize(fun, s0.ravel(), jac=True, method='L-BFGS-B',
+                       options=dict(maxiter=8000, ftol=1e-14, gtol=1e-9))
+        if res.fun < lo:
+            lo, best = res.fun, res.x
+    u = np.vstack([dn, best.reshape(numiters - 2, E), up])
+    return np.tanh(u[:, node_in].sum(-1))
+
+
+def cached_fbp_map(j, alpha, theta=THETA, recompute=False):
+    """FBP min-action path (node spins), saved to / loaded from DATA_FOLDER."""
+    return cached('fbpmap_j{:g}_a{:g}'.format(j, alpha),
+                  lambda: fbp_map(j, alpha, theta=theta), recompute)
+
+
+def fbp_routes(j, alpha, numiters=1600, dt=5e-3, theta=THETA):
+    """
+    The three candidate switch routes and their actions, as a (3, 5) array.
+
+    Rows: diagonal (uniform), staggered (lambda=-3), nucleation (lambda=1 domain wall).
+    Columns: peak projection onto the lambda=3,1,-1,-3 eigengroups, then the
+    Onsager-Machlup action. Diagonal and staggered are end-pinned (straight vs a
+    lambda=-3-kicked seed); nucleation pins the mid-path to a pure-lambda=1 (face)
+    configuration of percept-matched magnitude. Needs numiters>=~1600 for the bend
+    amplitude to converge in bridge time. alpha->0 is mean field, alpha=1 loopy BP.
+    """
+    import torch
+    in_edges, node_in, rev = cube_messages(theta)
+    E = in_edges.shape[0]
+    w, vv = np.linalg.eigh(theta * 1.); Vd = vv[:, np.argsort(-w)]
+    groups = [[0], [1, 2, 3], [4, 5, 6], [7]]
+    src = np.array([i for i in range(theta.shape[0]) for _ in range(int(theta[i].sum()))])
+    IE, RV = torch.tensor(in_edges), torch.tensor(rev)
+    tj = np.tanh(alpha * j)
+    up = fbp_percept(j, alpha, in_edges, rev, +1.)
+    dn = fbp_percept(j, alpha, in_edges, rev, -1.)
+
+    def route(pins, kick=0.0):
+        free = [i for i in range(numiters) if i not in pins]
+        fi = torch.tensor(free)
+        pk = torch.tensor(sorted(pins)); pv = torch.tensor(np.stack([pins[i] for i in sorted(pins)]))
+
+        def fun(y):
+            y = torch.tensor(y, requires_grad=True)
+            u = torch.zeros(numiters, E, dtype=torch.float64)
+            u = u.index_copy(0, fi, y.reshape(len(free), E)).index_copy(0, pk, pv)
+            s = (1 - alpha) * u[:, RV] + u[:, IE].sum(-1)
+            drift = torch.atanh(tj * torch.tanh(s)) / alpha - u
+            r = (u[1:] - u[:-1]) / dt - 0.5 * (drift[1:] + drift[:-1])
+            a = 0.5 * (r ** 2).sum() * dt; a.backward()
+            return a.item(), y.grad.numpy().ravel()
+
+        ks = sorted(pins); seed = np.zeros((numiters, E))
+        for a_, b_ in zip(ks[:-1], ks[1:]):
+            seed[a_:b_ + 1] = np.linspace(pins[a_], pins[b_], b_ - a_ + 1)
+        seed += kick * Vd[src, 7] * np.sin(np.pi * np.linspace(0, 1, numiters))[:, None]
+        res = minimize(fun, seed[free].ravel(), jac=True, method='L-BFGS-B',
+                       options=dict(maxiter=8000, ftol=1e-14, gtol=1e-9))
+        u = np.zeros((numiters, E)); u[free] = res.x.reshape(len(free), E)
+        for i in pins:
+            u[i] = pins[i]
+        m = np.tanh(u[:, node_in].sum(-1))
+        return [np.abs((m @ Vd)[:, g]).max() for g in groups] + [res.fun]
+
+    M = np.median(np.abs(up))
+    uface = np.sign(Vd[src, 1]) * M
+    diag = route({0: dn, numiters - 1: up})
+    bend = route({0: dn, numiters - 1: up}, kick=0.8)
+    nuc = route({0: dn, numiters // 2: uface, numiters - 1: up})
+    return np.array([diag, bend, nuc])
+
+
+def cached_routes(j, alpha, numiters=1600, recompute=False, theta=THETA):
+    """fbp_routes (3x5 array), saved to / loaded from DATA_FOLDER."""
+    return cached('routes_j{:g}_a{:g}_n{}'.format(j, alpha, numiters),
+                  lambda: fbp_routes(j, alpha, numiters=numiters, theta=theta), recompute)
+
+
+def plot_action_vs_alpha(js=(0.8, 1.4, 2.0),
+                         alphas=(0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 1.3),
+                         numiters=1600, theta=THETA, recompute=False):
+    """
+    Action of the three switch routes vs the FBP exponent alpha, one panel per J.
+
+    Diagonal (gray), staggered lambda=-3 (firebrick), nucleation lambda=1 (seagreen).
+    The staggered route is the cheapest where it exists and merges into the diagonal
+    above alpha*; nucleation is far costlier everywhere -- which is why no action
+    minimizer takes the face (Gibbs) route. Uses the converged min-action paths.
+    """
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    lab = {0: ('diagonal', '0.5'), 1: (r'staggered $\lambda=-3$', 'firebrick'),
+           2: (r'nucleation $\lambda=1$', 'seagreen')}
+    fig, ax = plt.subplots(1, len(js), figsize=(5 * len(js), 4.5), sharey=False)
+    ax = np.atleast_1d(ax)
+    for c, j in enumerate(js):
+        S = np.array([cached_routes(j, a, numiters=numiters, recompute=recompute, theta=theta)[:, 4]
+                      for a in alphas])          # (n_alpha, 3)
+        for r in (0, 1, 2):
+            ax[c].plot(alphas, S[:, r], 'o-', color=lab[r][1], lw=2.2, ms=5, label=lab[r][0])
+        ax[c].axvline(1.0, color='gray', ls=':', alpha=0.6)
+        ax[c].set_title('J = %g' % j); ax[c].set_xlabel(r'FBP exponent $\alpha$')
+        ax[c].spines['right'].set_visible(False); ax[c].spines['top'].set_visible(False)
+    ax[0].set_ylabel('Onsager-Machlup action'); ax[0].legend(frameon=False, fontsize=10)
+    fig.suptitle('Action of each switch route vs FBP exponent', y=1.02)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_action_vs_alpha.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_action_vs_alpha.pdf', bbox_inches='tight')
+    return fig
+
+
+def plot_route_vs_alpha(js=(0.8, 1.4, 2.0),
+                        alphas=(0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 1.3),
+                        numiters=1600, theta=THETA, recompute=False):
+    """
+    Peak projection of each eigengroup along the FBP minimum-action switch path vs the
+    exponent alpha, one panel per coupling J.
+
+    Solid = FBP MAP (lambda=1 face, lambda=-1, lambda=-3 bipartite); star at alpha=0 =
+    mean field; dashed = Gibbs (its mean switch path). The MAP is the lower-action of the
+    diagonal and staggered routes (cached_routes). Shows the path-space pitchfork: the
+    FBP MAP bends into lambda=-3 (the mean-field route) only below a J-dependent alpha*,
+    straightening to the pure uniform route above it (no bend at alpha=1). The faces
+    (lambda=1) stay empty for every MAP -- only the Gibbs sampler nucleates them.
+    """
+    from matplotlib.lines import Line2D
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    w, V = np.linalg.eigh(theta * 1.); V = V[:, np.argsort(-w)]
+    groups = {1: [1, 2, 3], -1: [4, 5, 6], -3: [7]}
+    col = {1: 1, -1: 2, -3: 3}                       # column in the routes array
+    colors = {1: 'seagreen', -1: 'royalblue', -3: 'firebrick'}
+    gpeak = lambda m: {k: np.abs((m @ V)[:, ix]).max() for k, ix in groups.items()}
+    map_peaks = lambda r: r[int(np.argmin(r[:2, 4]))]   # lower-action of diag/bend
+    fig, ax = plt.subplots(1, len(js), figsize=(5 * len(js), 4.5), sharey=True)
+    ax = np.atleast_1d(ax)
+    for c, j in enumerate(js):
+        mf = map_peaks(cached_routes(j, 0.02, numiters=numiters, recompute=recompute, theta=theta))
+        gb = gpeak(mean_aligned_switch(cached_gibbs(j, theta=theta), theta=theta))
+        fb = {k: [] for k in groups}
+        for al in alphas:
+            p = map_peaks(cached_routes(j, al, numiters=numiters, recompute=recompute, theta=theta))
+            for k in groups:
+                fb[k].append(p[col[k]])
+        for k in groups:
+            ax[c].plot(alphas, fb[k], 'o-', color=colors[k], lw=2.2, ms=5)
+            ax[c].plot(0, mf[col[k]], marker='*', ms=16, color=colors[k], ls='none')
+            ax[c].axhline(gb[k], color=colors[k], ls='--', lw=1.6)
+        ax[c].axvline(1.0, color='gray', ls=':', alpha=0.6)
+        ax[c].set_xlim(-0.08, max(alphas) + 0.05)
+        ax[c].set_title('J = %g' % j)
+        ax[c].set_xlabel(r'FBP exponent $\alpha$')
+        ax[c].spines['right'].set_visible(False); ax[c].spines['top'].set_visible(False)
+    ax[0].set_ylabel('peak projection along MAP')
+    handles = [Line2D([], [], color=colors[k], lw=2.2, label=r'$\lambda=%d$' % k) for k in groups]
+    handles += [Line2D([], [], color='gray', ls='--', lw=1.6, label='Gibbs'),
+                Line2D([], [], color='gray', marker='*', ms=12, ls='none', label=r'MF ($\alpha\to0$)')]
+    ax[0].legend(handles=handles, frameon=False, fontsize=10)
+    fig.suptitle('Switch route vs FBP exponent (solid FBP MAP, star MF, dashed Gibbs)', y=1.02)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_route_vs_alpha.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_route_vs_alpha.pdf', bbox_inches='tight')
+    return fig
+
+
+def gmam_route(j, alpha, seed, npts=180, theta=THETA, n_rounds=30, inner=300):
+    """
+    One gMAM geometric-action switch route for the FBP dynamics from a given seed.
+
+    Minimizes the arc-length geometric action Shat = int(|b| dl - b.dl) over the curve
+    with endpoints pinned to the two percepts (string method: L-BFGS on Shat, then
+    re-space the points to equal arc length each round). Time drops out, so there is no
+    bridge time to converge. Returns (peaks[4], Shat, path).
+    """
+    import torch
+    in_edges, node_in, rev = cube_messages(theta)
+    E = in_edges.shape[0]
+    IE, RV = torch.tensor(in_edges), torch.tensor(rev)
+    tj = np.tanh(alpha * j)
+    up = fbp_percept(j, alpha, in_edges, rev, +1.)
+    dn = fbp_percept(j, alpha, in_edges, rev, -1.)
+    dnt, upt = torch.tensor(dn)[None], torch.tensor(up)[None]
+    w, vv = np.linalg.eigh(theta * 1.); Vd = vv[:, np.argsort(-w)]
+    groups = [[0], [1, 2, 3], [4, 5, 6], [7]]
+
+    def shat(y):
+        y = torch.tensor(y, requires_grad=True)
+        u = torch.cat([dnt, y.reshape(npts - 2, E), upt])
+        s = (1 - alpha) * u[:, RV] + u[:, IE].sum(-1)
+        b = torch.atanh(tj * torch.tanh(s)) / alpha - u
+        nb = torch.sqrt((b ** 2).sum(-1) + 1e-12)              # |b| per node
+        d = u[1:] - u[:-1]
+        dl = torch.sqrt((d ** 2).sum(-1) + 1e-12)              # |dphi| per segment
+        bl = (0.5 * (b[:-1] + b[1:]) * d).sum(-1)              # b.dphi per segment
+        a = (0.5 * (nb[:-1] + nb[1:]) * dl - bl).sum(); a.backward()
+        return a.item(), y.grad.numpy().ravel()
+
+    sg = np.linspace(0, 1, npts)
+    path = seed.copy()
+    for _ in range(n_rounds):
+        res = minimize(shat, path[1:-1].ravel(), jac=True, method='L-BFGS-B',
+                       options=dict(maxiter=inner, ftol=1e-14, gtol=1e-9))
+        path = np.vstack([dn, res.x.reshape(npts - 2, E), up])
+        ell = np.concatenate([[0], np.cumsum(np.sqrt(((path[1:] - path[:-1]) ** 2).sum(-1)))])
+        path = np.vstack([np.interp(sg, ell / ell[-1], path[:, e]) for e in range(E)]).T
+    m = np.tanh(path[:, node_in].sum(-1))
+    return [np.abs((m @ Vd)[:, g]).max() for g in groups], res.fun, path
+
+
+def fbp_gmam(j, alpha, npts=180, theta=THETA):
+    """
+    The three gMAM switch routes and their geometric actions, as a (3, 5) array.
+
+    Rows: diagonal, staggered (lambda=-3), nucleation (lambda=1) seeds. Columns: peak
+    projection onto the lambda=3,1,-1,-3 eigengroups, then the geometric action Shat.
+    Time-independent counterpart of fbp_routes: no numiters / bridge time to tune, so
+    the route and its ordering are unambiguous. alpha->0 is mean field, alpha=1 loopy BP.
+    """
+    in_edges, node_in, rev = cube_messages(theta)
+    E = in_edges.shape[0]
+    w, vv = np.linalg.eigh(theta * 1.); Vd = vv[:, np.argsort(-w)]
+    src = np.array([i for i in range(theta.shape[0]) for _ in range(int(theta[i].sum()))])
+    up = fbp_percept(j, alpha, in_edges, rev, +1.)
+    dn = fbp_percept(j, alpha, in_edges, rev, -1.)
+    s = np.linspace(0, 1, npts)[:, None]
+    line = dn * (1 - s) + up * s
+    bump = np.sin(np.pi * s)
+    stag = Vd[src, 7]; face = np.sign(Vd[src, 1]) * np.median(np.abs(up))
+    seeds = [line, line + 0.8 * stag * bump, line + face * bump]
+    rows = []
+    for sd in seeds:
+        peaks, sh, _ = gmam_route(j, alpha, sd, npts=npts, theta=theta)
+        rows.append(peaks + [sh])
+    return np.array(rows)
+
+
+def cached_gmam(j, alpha, npts=180, recompute=False, theta=THETA):
+    """fbp_gmam (3x5 array), saved to / loaded from DATA_FOLDER."""
+    return cached('gmam_j{:g}_a{:g}_n{}'.format(j, alpha, npts),
+                  lambda: fbp_gmam(j, alpha, npts=npts, theta=theta), recompute)
+
+
+def plot_gmam_route_vs_alpha(js=(0.8, 1.4, 2.0),
+                             alphas=(0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 1.3),
+                             npts=180, theta=THETA, recompute=False):
+    """
+    Peak eigengroup projection along the gMAM geometric min-action route vs the FBP
+    exponent alpha, one panel per J.
+
+    Time-independent counterpart of plot_route_vs_alpha: the plotted route is the lowest
+    geometric-action of the three seeds (no bridge time to tune). Star at alpha->0 is
+    mean field. Settles lambda=-3 vs lambda=1 without the numiters ambiguity.
+    """
+    from matplotlib.lines import Line2D
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    groups = {1: 1, -1: 2, -3: 3}                        # column in the gmam array
+    colors = {1: 'seagreen', -1: 'royalblue', -3: 'firebrick'}
+    best = lambda r: r[int(np.argmin(r[:, 4]))]          # lowest-action of the 3 routes
+    fig, ax = plt.subplots(1, len(js), figsize=(5 * len(js), 4.5), sharey=True)
+    ax = np.atleast_1d(ax)
+    for c, j in enumerate(js):
+        mf = best(cached_gmam(j, 0.02, npts=npts, recompute=recompute, theta=theta))
+        fb = {k: [] for k in groups}
+        for al in alphas:
+            p = best(cached_gmam(j, al, npts=npts, recompute=recompute, theta=theta))
+            for k in groups:
+                fb[k].append(p[groups[k]])
+        for k in groups:
+            ax[c].plot(alphas, fb[k], 'o-', color=colors[k], lw=2.2, ms=5)
+            ax[c].plot(0, mf[groups[k]], marker='*', ms=16, color=colors[k], ls='none')
+        ax[c].axvline(1.0, color='gray', ls=':', alpha=0.6)
+        ax[c].set_xlim(-0.08, max(alphas) + 0.05)
+        ax[c].set_title('J = %g' % j); ax[c].set_xlabel(r'FBP exponent $\alpha$')
+        ax[c].spines['right'].set_visible(False); ax[c].spines['top'].set_visible(False)
+    ax[0].set_ylabel('peak projection along gMAM route')
+    handles = [Line2D([], [], color=colors[k], lw=2.2, label=r'$\lambda=%d$' % k) for k in groups]
+    handles += [Line2D([], [], color='gray', marker='*', ms=12, ls='none', label=r'MF ($\alpha\to0$)')]
+    ax[0].legend(handles=handles, frameon=False, fontsize=10)
+    fig.suptitle('gMAM switch route vs FBP exponent (time-independent)', y=1.02)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_gmam_route_vs_alpha.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_gmam_route_vs_alpha.pdf', bbox_inches='tight')
+    return fig
+
+
+def plot_bend_boundary(js=np.linspace(0.9, 2.4, 13), numiters=200, tol=0.08, theta=THETA):
+    """
+    Path-space pitchfork boundary alpha*(J): the largest FBP exponent whose minimum-action
+    switch path still bends into lambda=-3.
+
+    Below the curve the FBP MAP is mean-field-like (staggered bend); above it the path is
+    the straight uniform route. For each J, bisects alpha until the peak lambda=-3
+    projection of the min-action path (fbp_map) drops below tol. The curve rises from the
+    mean-field bend onset in J and crosses alpha=1 (loopy BP) only at strong coupling.
+    """
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    w, v = np.linalg.eigh(theta * 1.); lam3 = v[:, 0]
+    amp = lambda j, a: np.abs(fbp_map(j, a, numiters=numiters, theta=theta) @ lam3).max()
+    astar = []
+    for j in js:
+        if amp(j, 0.02) < tol:
+            astar.append(0.0); continue
+        lo, hi = 0.02, 1.5
+        for _ in range(8):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if amp(j, mid) > tol else (lo, mid)
+        astar.append(0.5 * (lo + hi))
+    astar = np.array(astar)
+
+    fig, ax = plt.subplots(figsize=(6.6, 5))
+    ax.fill_between(js, 0, astar, color='firebrick', alpha=0.15)
+    ax.fill_between(js, astar, 1.5, color='0.92')
+    ax.plot(js, astar, 'o-', color='firebrick', lw=2.3, ms=5)
+    ax.axhline(1.0, color='gray', ls=':', lw=1.2)
+    ax.text(js[0] + 0.03, 1.03, 'LBP', color='gray', fontsize=11)
+    ax.text(js[-5], 0.12, r'bends ($\lambda=-3$, MF-like)', color='firebrick', fontsize=12)
+    ax.text(js[1], 1.25, r'straight ($\lambda=3$)', color='0.4', fontsize=12)
+    ax.set_xlabel('coupling $J$'); ax.set_ylabel(r'FBP exponent $\alpha^*$')
+    ax.set_title(r'Path-space pitchfork boundary $\alpha^*(J)$')
+    ax.set_ylim(0, 1.5); ax.set_xlim(js[0], js[-1])
+    ax.spines['right'].set_visible(False); ax.spines['top'].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_bend_boundary.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_bend_boundary.pdf', bbox_inches='tight')
+    return fig, js, astar
+
+
 if __name__ == '__main__':
     # plot_transitions(j_list=(0.6, 1.3))
     # plot_eigen_traces(j=1.2, theta=THETA, n_show=80, smooth_mf=21)
@@ -1974,7 +2671,7 @@ if __name__ == '__main__':
     # plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP')
     # plot_variance_envelope()
     # plot_peak_projection_vs_J()
-    # plot_n_fixed_points()
+    plot_n_fixed_points()
     # plot_nucleation_eigengrid(0.8, with_sim=True)
     # plot_nucleation_eigengrid(1.2, with_sim=True)
     # j = 2
@@ -1986,7 +2683,7 @@ if __name__ == '__main__':
     #                     dt=5e-3, noise=0.1)
     plot_pitchfork(recompute=False)
     plot_onset_vs_T(recompute=False)
-    plot_sims_vs_map(recompute=False)
-    plot_sims_vs_map(recompute=False, idx=0)
-    plot_sims_vs_map(recompute=False, idx=6)
-    plot_sims_vs_map(recompute=False, idx=7)
+    # plot_sims_vs_map(recompute=False)
+    # plot_sims_vs_map(recompute=False, idx=0)
+    # plot_sims_vs_map(recompute=False, idx=6)
+    # plot_sims_vs_map(recompute=False, idx=7)
