@@ -2542,17 +2542,27 @@ def gmam_route(j, alpha, seed, npts=180, theta=THETA, n_rounds=30, inner=300):
     return [np.abs((m @ Vd)[:, g]).max() for g in groups], res.fun, path
 
 
+def geom_action(path, j, alpha, in_edges, rev):
+    """Geometric action Shat = sum(|b| dl - b.dl) of a message-space path (npts, E)."""
+    s = (1 - alpha) * path[:, rev] + path[:, in_edges].sum(-1)
+    b = np.arctanh(np.tanh(alpha * j) * np.tanh(s)) / alpha - path
+    nb = np.sqrt((b ** 2).sum(-1) + 1e-12)
+    d = path[1:] - path[:-1]
+    dl = np.sqrt((d ** 2).sum(-1) + 1e-12)
+    bl = (0.5 * (b[:-1] + b[1:]) * d).sum(-1)
+    return float((0.5 * (nb[:-1] + nb[1:]) * dl - bl).sum())
+
+
 def fbp_gmam(j, alpha, npts=180, theta=THETA):
     """
-    The three gMAM switch routes and their geometric actions, as a (3, 5) array.
+    The three gMAM switch routes as message-space paths, (3, npts, E).
 
-    Rows: diagonal, staggered (lambda=-3), nucleation (lambda=1) seeds. Columns: peak
-    projection onto the lambda=3,1,-1,-3 eigengroups, then the geometric action Shat.
-    Time-independent counterpart of fbp_routes: no numiters / bridge time to tune, so
-    the route and its ordering are unambiguous. alpha->0 is mean field, alpha=1 loopy BP.
+    Rows: diagonal, staggered (lambda=-3), nucleation (lambda=1) seeds, each the arc-length
+    geometric min-action curve from that seed (gmam_route). Time-independent counterpart of
+    fbp_routes: no numiters / bridge time to tune. Peaks and actions are read off with
+    gmam_summary. alpha->0 is mean field, alpha=1 loopy BP.
     """
     in_edges, node_in, rev = cube_messages(theta)
-    E = in_edges.shape[0]
     w, vv = np.linalg.eigh(theta * 1.); Vd = vv[:, np.argsort(-w)]
     src = np.array([i for i in range(theta.shape[0]) for _ in range(int(theta[i].sum()))])
     up = fbp_percept(j, alpha, in_edges, rev, +1.)
@@ -2562,17 +2572,32 @@ def fbp_gmam(j, alpha, npts=180, theta=THETA):
     bump = np.sin(np.pi * s)
     stag = Vd[src, 7]; face = np.sign(Vd[src, 1]) * np.median(np.abs(up))
     seeds = [line, line + 0.8 * stag * bump, line + face * bump]
+    return np.array([gmam_route(j, alpha, sd, npts=npts, theta=theta)[2] for sd in seeds])
+
+
+def cached_gmam_paths(j, alpha, npts=180, recompute=False, theta=THETA):
+    """fbp_gmam message paths (3, npts, E), saved to / loaded from DATA_FOLDER."""
+    return cached('gmam_j{:g}_a{:g}_n{}'.format(j, alpha, npts),
+                  lambda: fbp_gmam(j, alpha, npts=npts, theta=theta), recompute)
+
+
+def gmam_summary(paths, j, alpha, theta=THETA):
+    """(3, 5) array from gMAM message paths: peak proj lambda=3,1,-1,-3 then Shat."""
+    in_edges, node_in, rev = cube_messages(theta)
+    w, vv = np.linalg.eigh(theta * 1.); Vd = vv[:, np.argsort(-w)]
+    groups = [[0], [1, 2, 3], [4, 5, 6], [7]]
     rows = []
-    for sd in seeds:
-        peaks, sh, _ = gmam_route(j, alpha, sd, npts=npts, theta=theta)
-        rows.append(peaks + [sh])
+    for p in paths:
+        m = np.tanh(p[:, node_in].sum(-1))
+        rows.append([np.abs((m @ Vd)[:, g]).max() for g in groups]
+                    + [geom_action(p, j, alpha, in_edges, rev)])
     return np.array(rows)
 
 
 def cached_gmam(j, alpha, npts=180, recompute=False, theta=THETA):
-    """fbp_gmam (3x5 array), saved to / loaded from DATA_FOLDER."""
-    return cached('gmam_j{:g}_a{:g}_n{}'.format(j, alpha, npts),
-                  lambda: fbp_gmam(j, alpha, npts=npts, theta=theta), recompute)
+    """gMAM route summary (3x5: peak proj lambda=3,1,-1,-3, Shat), from cached paths."""
+    return gmam_summary(cached_gmam_paths(j, alpha, npts=npts, recompute=recompute, theta=theta),
+                        j, alpha, theta=theta)
 
 
 def plot_gmam_route_vs_alpha(js=(0.8, 1.4, 2.0),
@@ -2615,6 +2640,100 @@ def plot_gmam_route_vs_alpha(js=(0.8, 1.4, 2.0),
     fig.tight_layout()
     fig.savefig(SV_FOLDER + 'fig_gmam_route_vs_alpha.png', dpi=400, bbox_inches='tight')
     fig.savefig(SV_FOLDER + 'fig_gmam_route_vs_alpha.pdf', bbox_inches='tight')
+    return fig
+
+
+def plot_gmam_eigengrid(j, alpha, npts=180, recompute=False, theta=THETA):
+    """
+    4x4 eigenplane grid of the three gMAM routes at coupling j, exponent alpha.
+
+    Diagonal (gray), staggered lambda=-3 (firebrick), nucleation lambda=1 (seagreen). Off-
+    diagonal cell (a, c): each route in the (lambda_c, lambda_a) eigenplane over the MF drift
+    quiver; diagonal cell a: each route's lambda_a projection vs path progress. Shows the
+    nucleation route threading lambda=1 and the staggered route threading lambda=-3.
+    """
+    from matplotlib.lines import Line2D
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    in_edges, node_in, rev = cube_messages(theta)
+    w, v = np.linalg.eigh(theta * 1.); o = np.argsort(-w); evals, V = w[o], v[:, o]
+    reps = [0, 1, 4, 7]; labs = [int(round(evals[r])) for r in reps]
+    rng = {3: 2.9, 1: 1.6, -1: 1.6, -3: 1.6}
+    paths = cached_gmam_paths(j, alpha, npts=npts, recompute=recompute, theta=theta)
+    proj = [np.tanh(p[:, node_in].sum(-1)) @ V for p in paths]        # (npts, n) eigen-coords
+    cols = ['0.5', 'firebrick', 'seagreen']
+    names = ['diagonal', r'staggered $\lambda=-3$', r'nucleation $\lambda=1$']
+    fig, ax = plt.subplots(4, 4, figsize=(15, 15))
+    for a in range(4):
+        for c in range(4):
+            axc = ax[a, c]
+            axc.spines['right'].set_visible(False); axc.spines['top'].set_visible(False)
+            if a == c:
+                for pr, cl in zip(proj, cols):
+                    axc.plot(np.linspace(0, 1, npts), pr[:, reps[a]], color=cl, lw=2)
+                axc.set_xlabel('path'); axc.set_ylabel(r'$\lambda=%d$' % labs[a]); continue
+            vx, vy = V[:, reps[c]], V[:, reps[a]]
+            qX, qY = np.meshgrid(np.linspace(-rng[labs[c]], rng[labs[c]], 13),
+                                 np.linspace(-rng[labs[a]], rng[labs[a]], 11))
+            U, W = np.zeros_like(qX), np.zeros_like(qY)
+            for p in range(qX.shape[0]):
+                for q in range(qX.shape[1]):
+                    m = qX[p, q] * vx + qY[p, q] * vy
+                    f = mf_flow(np.clip((m + 1) / 2, 1e-4, 1 - 1e-4), j, 0, theta)
+                    U[p, q] = (2 * f) @ vx; W[p, q] = (2 * f) @ vy
+            axc.quiver(qX, qY, U, W, color='lightgray', alpha=0.7)
+            for pr, cl in zip(proj, cols):
+                axc.plot(pr[:, reps[c]], pr[:, reps[a]], color=cl, lw=2)
+            axc.set_xlabel(r'$\lambda=%d$' % labs[c]); axc.set_ylabel(r'$\lambda=%d$' % labs[a])
+    handles = [Line2D([], [], color=cl, lw=2, label=nm) for cl, nm in zip(cols, names)]
+    ax[0, 3].legend(handles=handles, frameon=False, fontsize=11, loc='upper right')
+    fig.suptitle('gMAM routes on eigenplanes (J=%g, $\\alpha$=%g)' % (j, alpha), y=1.0)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_gmam_eigengrid_j{:g}_a{:g}.png'.format(j, alpha),
+                dpi=300, bbox_inches='tight')
+    return fig
+
+
+def plot_gmam_vs_alpha(js=(0.8, 1.4, 2.0),
+                       alphas=(0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 1.3),
+                       npts=180, theta=THETA, recompute=False):
+    """
+    gMAM geometric action and winning-route eigendirection norms vs FBP exponent alpha,
+    one column per coupling J.
+
+    Top row: geometric action Shat of the diagonal (gray), staggered lambda=-3 (firebrick)
+    and nucleation lambda=1 (seagreen) routes. Bottom row: peak eigendirection norm
+    (lambda=1,-1,-3) of the lowest-action route vs alpha, star at alpha->0 = mean field.
+    Nucleation is cheapest throughout, so the switch threads lambda=1, not lambda=-3.
+    """
+    from matplotlib.lines import Line2D
+    os.makedirs(SV_FOLDER, exist_ok=True)
+    arow = {0: ('diagonal', '0.5'), 1: (r'staggered $\lambda=-3$', 'firebrick'),
+            2: (r'nucleation $\lambda=1$', 'seagreen')}
+    gcol = {1: 1, -1: 2, -3: 3}
+    gc = {1: 'seagreen', -1: 'royalblue', -3: 'firebrick'}
+    best = lambda r: r[int(np.argmin(r[:, 4]))]
+    fig, ax = plt.subplots(2, len(js), figsize=(5 * len(js), 8))
+    for c, j in enumerate(js):
+        S = np.array([cached_gmam(j, a, npts=npts, recompute=recompute, theta=theta) for a in alphas])
+        mf = best(cached_gmam(j, 0.02, npts=npts, recompute=recompute, theta=theta))
+        for r in (0, 1, 2):
+            ax[0, c].plot(alphas, S[:, r, 4], 'o-', color=arow[r][1], lw=2.2, ms=5, label=arow[r][0])
+        for k in gcol:
+            ax[1, c].plot(alphas, [best(s)[gcol[k]] for s in S], 'o-', color=gc[k], lw=2.2, ms=5)
+            ax[1, c].plot(0, mf[gcol[k]], marker='*', ms=16, color=gc[k], ls='none')
+        for r in (0, 1):
+            ax[r, c].axvline(1.0, color='gray', ls=':', alpha=0.6)
+            ax[r, c].spines['right'].set_visible(False); ax[r, c].spines['top'].set_visible(False)
+        ax[0, c].set_title('J = %g' % j); ax[1, c].set_xlabel(r'FBP exponent $\alpha$')
+    ax[0, 0].set_ylabel('geometric action $\\hat S$'); ax[0, 0].legend(frameon=False, fontsize=10)
+    ax[1, 0].set_ylabel('peak norm along min-action route')
+    handles = [Line2D([], [], color=gc[k], lw=2.2, label=r'$\lambda=%d$' % k) for k in gcol]
+    handles += [Line2D([], [], color='gray', marker='*', ms=12, ls='none', label=r'MF ($\alpha\to0$)')]
+    ax[1, 0].legend(handles=handles, frameon=False, fontsize=10)
+    fig.suptitle('gMAM action and route eigen-norms vs FBP exponent', y=1.0)
+    fig.tight_layout()
+    fig.savefig(SV_FOLDER + 'fig_gmam_vs_alpha.png', dpi=400, bbox_inches='tight')
+    fig.savefig(SV_FOLDER + 'fig_gmam_vs_alpha.pdf', bbox_inches='tight')
     return fig
 
 
