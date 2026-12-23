@@ -367,10 +367,10 @@ def fig2_params(a_vals=(0.5, 1.0, 1.5, 2.0), b_fracs=(0.0, 0.3, 0.6, 0.85),
     ax[0, 2].plot(a_list, peak_a, "k", lw=3, label="numeric")
     ax[0, 2].plot(a_list, 4.0 * a_list / (3.0 * np.sqrt(3.0)), "--",
                   color="firebrick", lw=2, label=r"$4a/3\sqrt{3}$")
-    ax[0, 0].set(xlabel="x", ylabel="V(x)", title="Potential vs a  (b=0)")
-    ax[0, 1].set(xlabel="time from peak", ylabel="η*(t)", xlim=(-8, 8),
-                 title="Noise pulse vs a")
-    ax[0, 2].set(xlabel="a", ylabel="peak η*", title="Peak noise vs a")
+    ax[0, 0].set(xlabel="x", ylabel="V(x)") #, title="Potential vs a  (b=0)")
+    ax[0, 1].set(xlabel="time from peak", ylabel="η*(t)", xlim=(-8, 8))
+                 # title="Noise pulse vs a")
+    ax[0, 2].set(xlabel="a", ylabel="peak η*") # title="Peak noise vs a")
 
     # --- bottom row: vary b (a = 1) ----------------------------------
     for frac in b_fracs:
@@ -385,14 +385,14 @@ def fig2_params(a_vals=(0.5, 1.0, 1.5, 2.0), b_fracs=(0.0, 0.3, 0.6, 0.85),
     ax[1, 2].plot(b_list, 2.0 * (bc - b_list), "--", color="firebrick", lw=2,
                   label=r"$2(b_c-b)$")
     ax[1, 2].axvline(bc, color="gray", ls=":", lw=1.5)
-    ax[1, 0].set(xlabel="x", ylabel="V(x)", title="Potential vs b  (a=1)")
-    ax[1, 1].set(xlabel="time from peak", ylabel="η*(t)", xlim=(-8, 8),
-                 title="Noise pulse vs b")
-    ax[1, 2].set(xlabel="b (tilt)", ylabel="peak η*", title="Peak noise vs b")
+    ax[1, 0].set(xlabel="x", ylabel="V(x)") #, title="Potential vs b  (a=1)")
+    ax[1, 1].set(xlabel="time from peak", ylabel="η*(t)", xlim=(-8, 8))
+                 # title="Noise pulse vs b")
+    ax[1, 2].set(xlabel="b (tilt)", ylabel="peak η*")  # , title="Peak noise vs b")
 
     for r in (0, 1):
         for c in (0, 1, 2):
-            ax[r, c].legend(frameon=False, fontsize=9)
+            ax[r, c].legend(frameon=False, fontsize=15)
             ax[r, c].spines[["right", "top"]].set_visible(False)
     fig.tight_layout()
     return fig
