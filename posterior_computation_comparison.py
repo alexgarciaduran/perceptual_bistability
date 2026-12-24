@@ -3430,7 +3430,7 @@ def _init_x(kind, Jmat, Bvec, seed=0, eps=0.05, init='small', clip=False):
 def iterate_spiking(kind, Jmat, Bvec, alpha=1.0, n_iter=700, dt=0.1,
                     tau_s=0.5, n_pool=10, rate_gain=50.0, rate_base=50.0,
                     tau_ms=200.0, seed=0, eps=0.05, init='small', x0=None,
-                    keep='q', record=False):
+                    keep='q', record=False, logratio=False):
     """The same network as iterate_dynamics, but units talk in spikes.
 
     Each unit keeps the rate state x of iterate_dynamics and fires Poisson
@@ -3460,6 +3460,11 @@ def iterate_spiking(kind, Jmat, Bvec, alpha=1.0, n_iter=700, dt=0.1,
     bin -- the decoded state has SD ~ 1/sqrt(n_pool * tau_s * rate), which is
     the floor these runs plateau at.
 
+    logratio=True makes an MF unit encode L = log(q / (1 - q)) / 2 instead of
+    m = 2q - 1, so q = sigma(2L) stays in (0, 1) under spike noise. The fixed
+    points are the same (m = tanh(L)) and scale is the bound |B_i| + sum_j
+    |J_ij|. FBP messages are log-ratios already, so it does not affect them.
+
     Returns (x_traj, q_traj) like iterate_dynamics, both read out from the
     spikes rather than from the clean state. record=True appends the spike
     counts and the clean rates (Hz) per bin, both (n_iter, n_units), for a
@@ -3470,7 +3475,9 @@ def iterate_spiking(kind, Jmat, Bvec, alpha=1.0, n_iter=700, dt=0.1,
     src, dst, rev = _edge_index(Jmat != 0.0)
     Je = np.ascontiguousarray(Jmat[src, dst])
     size = n if kind == 'mf' else src.size
-    scale = np.ones(n) if kind == 'mf' else np.abs(Je)
+    mf_log = kind == 'mf' and logratio
+    scale = (np.abs(Bvec) + np.abs(Jmat).sum(1) if mf_log
+             else np.ones(n) if kind == 'mf' else np.abs(Je))
     if x0 is not None:
         x = np.array(x0, float)
     else:
@@ -3498,7 +3505,9 @@ def iterate_spiking(kind, Jmat, Bvec, alpha=1.0, n_iter=700, dt=0.1,
     R = np.empty((n_iter, size)) if record else None
     for k in range(n_iter + 1):
         xh = (s - rate_base) / rate_gain * scale          # decoded from spikes
-        if kind == 'mf':
+        if mf_log:
+            q = 1 / (1 + np.exp(-2 * xh))
+        elif kind == 'mf':
             q = (xh + 1) / 2
         else:
             h = Bvec + grp(xh)
@@ -3511,7 +3520,9 @@ def iterate_spiking(kind, Jmat, Bvec, alpha=1.0, n_iter=700, dt=0.1,
             X[0], Q[0] = xh, q
         if k == n_iter:
             break
-        if kind == 'mf':
+        if mf_log:
+            f = Bvec + grp(Je * np.tanh(xh[dst]))
+        elif kind == 'mf':
             u = Bvec + grp(Je * xh[dst])
             f = np.tanh(u)
         else:
@@ -5737,9 +5748,15 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
                         schemes=(('mf', 1.0), ('fbp', 1.0), ('gibbs', None)),
                         n_pool=10, n_units=9, T_tau=25.0, dt=0.1, tau_ms=250.0,
                         tau_s=1, tau_leak=2.0, rate_gain=50.0, rate_base=50.0,
-                        seed=0, save=True, fname='spike_examples'):
+                        gibbs_every=1, t_window=None, spike_lw=.55,
+                        rate_pad=20., logratio=True, seed=0, recompute=False,
+                        save=True, fname='spike_examples'):
     """Spikes, rates and beliefs of the spiking network, in the layout of
     Zheng et al. (2020) Fig. 3.
+
+    lam_J may be a scalar (shared by all rows) or one coupling per scheme, e.g.
+    lam_J=(0.5, 0.8, 0.7) for (MF, LBP, GS); a third element in a schemes entry
+    overrides it for that row.
 
     Left: a raster of one neuron drawn from each unit's pool. Thinning the
     pool's Poisson count with probability 1/n_pool is exactly that neuron's
@@ -5752,17 +5769,27 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
     its log-message, so only the first n_units edges are drawn. For GS (Gibbs
     sampling) a unit is a node whose neuron spikes a sample with probability
     sigma(2 h_i) from its neighbours' current samples; its belief is a leaky
-    read-out and its dashed target is the exact marginal (GS is exact)."""
+    read-out and its dashed target is the exact marginal (GS is exact).
+
+    gibbs_every: Euler steps per Gibbs sweep, the sample being held in between,
+    so a GS neuron fires at most at 1 / (gibbs_every * dt * tau_ms).
+    t_window: one (start, end) pair per row, in seconds; display only.
+    spike_lw: line width of the raster spikes.
+    rate_pad: blank space (Hz) around the encodable rates, cut at 0.
+    logratio: MF units encode the log posterior ratio, as FBP ones do, so all
+    beliefs stay in (0, 1); False encodes m_i as before.
+    Each row's trajectory is cached in DATA_FOLDER/spike_cache; recompute=True
+    ignores the cache (needed if the simulators themselves change)."""
     builders = zheng_builders(n=n, large=False)
     key = name if name in builders else next(k for k in builders
                                              if k.startswith(name))
     A = builders[key](0)
-    Jm, Bv = zheng_params(A, lam_J, lam_B, seed=seed, signed=False)
-    mask = Jm != 0.0
+    mask = A != 0.0                       # topology (lam_J only scales couplings)
     ei, ej = np.nonzero(mask)
     n_iter = int(round(T_tau / dt))
     t = np.arange(n_iter + 1) * dt * tau_ms * 1e-3            # seconds
     rng = np.random.default_rng(seed + 7)
+    os.makedirs(DATA_FOLDER + 'spike_cache/', exist_ok=True)
     fig, axes = plt.subplots(len(schemes), 3, squeeze=False,
                              figsize=(13.5, 3.0 * len(schemes)))
     labels = [r'Network $\hat{q}_i$', r'True $q_i$']
@@ -5770,23 +5797,52 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
                           linestyle=['-', '--'][i_l],
                           label=label)
                for i_l, label in enumerate(labels)]
-    for ri, (kind, al) in enumerate(schemes):
-        if kind == 'gibbs':
-            S, qs = gibbs_spiking(Jm, Bv, n_iter, dt=dt, n_pool=n_pool,
-                                  tau_leak=tau_leak, seed=seed)
-            xs = 2 * qs - 1                       # magnetisation, |.| <= 1
-            qref = exact_marginals(Jm, Bv)        # GS target: the exact marginal
-            scale = np.ones(len(Bv))
+    for ri, sch in enumerate(schemes):
+        kind, al = sch[0], sch[1]
+        # lam_J may be a scalar (all rows) or one J per scheme; a 3rd scheme
+        # entry overrides both
+        j_row = sch[2] if len(sch) > 2 else (lam_J[ri] if np.ndim(lam_J) else lam_J)
+        Jm, Bv = zheng_params(A, j_row, lam_B, seed=seed, signed=False)
+        if 'Necker' in name or 'cube' in name:
+            Jm[Jm != 0] = j_row
+        own = (gibbs_every, tau_leak) if kind == 'gibbs' else (al, tau_s)
+        par = (n, j_row, lam_B, n_pool, T_tau, dt, tau_ms, rate_gain, rate_base,
+               seed) + own
+        mf_log = kind == 'mf' and logratio
+        if mf_log:
+            par += (1,)                       # keeps the two MF codes apart
+        f_c = (DATA_FOLDER + 'spike_cache/' + f'{key}_{kind}_'
+               + '_'.join(str(float(v)) for v in par) + '.npz')
+        if not recompute and os.path.exists(f_c):
+            c = np.load(f_c)
+            xs, qs, S, qref = c['xs'], c['qs'], c['S'], c['qref']
         else:
-            _, qm = iterate_map(kind, Jm, Bv, alpha=al, n_iter=5000, tol=1e-13,
-                                seed=seed, keep='last')
-            xs, qs, S, _ = iterate_spiking(kind, Jm, Bv, alpha=al, n_iter=n_iter,
-                                           dt=dt, tau_s=tau_s, n_pool=n_pool,
-                                           tau_ms=tau_ms, rate_gain=rate_gain,
-                                           rate_base=rate_base, seed=seed,
-                                           keep='all', record=True)
-            qref = qm[-1]
-            scale = np.ones(len(Bv)) if kind == 'mf' else np.abs(Jm[mask])
+            if kind == 'gibbs':
+                Sg, qg = gibbs_spiking(Jm, Bv, n_iter // gibbs_every,
+                                       dt=dt * gibbs_every, n_pool=n_pool,
+                                       tau_leak=tau_leak, seed=seed)
+                S = np.zeros((n_iter + 1, len(Bv)), int)
+                S[::gibbs_every] = Sg                 # one spike per sample
+                qs = qg[np.arange(n_iter + 1) // gibbs_every]
+                xs = 2 * qs - 1                       # magnetisation, |.| <= 1
+                qref = exact_marginals(Jm, Bv)        # GS target: the exact marginal
+            else:
+                _, qm = iterate_map(kind, Jm, Bv, alpha=al, n_iter=5000, tol=1e-13,
+                                    seed=seed, keep='last')
+                xs, qs, S, _ = iterate_spiking(kind, Jm, Bv, alpha=al, n_iter=n_iter,
+                                               dt=dt, tau_s=tau_s, n_pool=n_pool,
+                                               tau_ms=tau_ms, rate_gain=rate_gain,
+                                               rate_base=rate_base, seed=seed,
+                                               keep='all', record=True,
+                                               logratio=logratio)
+                qref = qm[-1]
+            np.savez(f_c, xs=xs.astype(np.float32), qs=qs.astype(np.float32),
+                     S=S.astype(np.int32), qref=qref)
+        scale = (np.abs(Jm[mask]) if kind == 'fbp'
+                 else np.abs(Bv) + np.abs(Jm).sum(1) if mf_log
+                 else np.ones(len(Bv)))
+        t0, t1 = t_window[ri] if t_window is not None else (0, t[-1])
+        on = (t >= t0) & (t <= t1)            # draw only what is shown
         us = np.arange(min(n_units, xs.shape[1]))
         cols = plt.cm.tab10(np.arange(len(us)) % 10)
         lab = ([rf'$x_{{{u}}}$' for u in us] if kind != 'fbp'
@@ -5794,30 +5850,32 @@ def plot_spike_examples(name='chain', n=9, lam_J=1.0, lam_B=0.1,
         ax = axes[ri, 0]
         for k, u in enumerate(us):
             idx = np.nonzero(rng.binomial(S[:, u], 1 / n_pool))[0]
-            ax.vlines(t[idx], k - .42, k + .42, color=cols[k], lw=.55)
+            idx = idx[on[idx]]
+            ax.vlines(t[idx], k - .42, k + .42, color=cols[k], lw=spike_lw)
         ax.set_yticks(us)
         ax.set_yticklabels(lab, fontsize=12)
         ax.set_ylim(-.7, len(us) - .3)
         ax.invert_yaxis()
         ax = axes[ri, 1]
         for k, u in enumerate(us):
-            ax.plot(t, rate_gain * (xs[:, u] / scale[u]) + rate_base,
+            ax.plot(t[on], rate_gain * (xs[on, u] / scale[u]) + rate_base,
                     color=cols[k], lw=.8)
-        ax.set_ylim(0, rate_base + rate_gain)
+        ax.set_ylim(max(0, rate_base - rate_gain - rate_pad),
+                    rate_base + rate_gain + rate_pad)
         ax.set_ylabel(r'Decoded firing rate, $r_i$')
         ax = axes[ri, 2]
         for i in range(min(n_units, len(Bv))):
-            ax.plot(t, qs[:, i], color=plt.cm.tab10(i % 10), lw=.8)
+            ax.plot(t[on], qs[on, i], color=plt.cm.tab10(i % 10), lw=.8)
             ax.axhline(qref[i], color=plt.cm.tab10(i % 10), ls='--', lw=.8)
         ax.set_ylim(-.02, 1.02)
         ax.set_ylabel(r'Belief $q_i$')
         tag = ('MF' if kind == 'mf' else 'GS' if kind == 'gibbs'
                else ('LBP' if abs(al - 1) < 1e-9 else rf'FBP $\alpha$={al:g}'))
-        axes[ri, 0].set_ylabel(tag)
+        axes[ri, 0].set_ylabel(rf'{tag}  ($J$={j_row:g})')
         for a in axes[ri]:
             a.spines['right'].set_visible(False)
             a.spines['top'].set_visible(False)
-            a.set_xlim(0, t[-1])
+            a.set_xlim(t0, t1)
             if ri == len(schemes) - 1:
                 a.set_xlabel('time (s)')
     for ri in range(len(schemes)):
@@ -6199,31 +6257,40 @@ if __name__ == "__main__":
     #                   engine='dynamics', n_pool=10, map_schedule='parallel',
     #                   clean_seed=False, fname='zheng_1seed_dynamics',
     #                   recompute=False, ref='map')
-    # plt.close('all')
     
     # plot_zheng_large(n_iterations=700, dt=0.1, metric='abs', n_real=50,
     #                   engine='spiking', n_pool=10, map_schedule='parallel',
     #                   clean_seed=False, fname='zheng_large_spiking',
     #                   recompute=False, band='sem', ref='attractor',
     #                   gibbs_sweeps=1000)
-    plot_n_fixed_points(n=20, p=0.1, n_samples=100, lam1_grid=np.linspace(0, 2, 21),
-                    alphas=(0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=400,
-                    n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
-                    n_iter=2000, tol=1e-12, seed=0, recompute=False,
-                    save=True, fname='n_fixed_points_n20_i400')
-    plot_n_fixed_points(n=20, p=0.2, n_samples=100, lam1_grid=np.linspace(0, 2, 21),
-                    alphas=(0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=400,
-                    n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
-                    n_iter=2000, tol=1e-12, seed=0, recompute=False,
-                    save=True, fname='n_fixed_points_n20_i400')
-    plot_fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
-                                  alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER,
-                                  recompute=False, save=True,
-                                  fname='n_fixed_points_necker')
-    plot_fixed_points_grid_necker()
+    # plot_n_fixed_points(n=20, p=0.1, n_samples=200, lam1_grid=np.linspace(0, 2, 21),
+    #                 alphas=(0.1, 0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=500,
+    #                 n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
+    #                 n_iter=2000, tol=1e-12, seed=0, recompute=False,
+    #                 save=True, fname='n_fixed_points_n20_i500')
+    # plot_n_fixed_points(n=20, p=0.2, n_samples=200, lam1_grid=np.linspace(0, 2, 21),
+    #                 alphas=(0.1, 0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=500,
+    #                 n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
+    #                 n_iter=2000, tol=1e-12, seed=0, recompute=False,
+    #                 save=True, fname='n_fixed_points_n20_i500')
+    # plot_n_fixed_points(n=20, p=0.3, n_samples=200, lam1_grid=np.linspace(0, 2, 21),
+    #                 alphas=(0.1, 0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=500,
+    #                 n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
+    #                 n_iter=2000, tol=1e-12, seed=0, recompute=False,
+    #                 save=True, fname='n_fixed_points_n20_i500')
+    # plot_fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
+    #                               alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER,
+    #                               recompute=False, save=True,
+    #                               fname='n_fixed_points_necker')
+    # plot_fixed_points_grid_necker()
 
-    # plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
-    #                     n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1, tau_leak=4)
-    # plot_spike_examples(name='grid', n=8, lam_J=0.4, lam_B=0.5,
-    #                     n_pool=10, T_tau=40.0, fname='spike_examples_grid', dt=0.1, tau_leak=4)
+    plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
+                        n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1, tau_leak=4)
+    plot_spike_examples(name='grid', n=8, lam_J=0.4, lam_B=0.5,
+                        n_pool=10, T_tau=40.0, fname='spike_examples_grid', dt=0.1, tau_leak=4)
+    plot_spike_examples(name='Necker', n=8, lam_J=(0.54, 0.72, 1.05), lam_B=0.,
+                        n_pool=3, T_tau=34600.0, fname='spike_examples_cube', dt=0.1,
+                        tau_ms=25., tau_s=3, tau_leak=4, rate_gain=25., rate_base=35.,
+                        gibbs_every=8, t_window=((168, 198), (833, 863), (348, 378)),
+                        spike_lw=.12, rate_pad=35., logratio=True, seed=22)
 
