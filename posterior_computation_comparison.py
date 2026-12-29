@@ -4688,10 +4688,13 @@ def _graph_pos(theta):
         return G, nx.spring_layout(G, seed=0)
 
 
-def _graph_panel(ax, theta, label=None, node_size=60, lw=0.9):
+def _graph_panel(ax, theta, label=None, node_size=60, lw=0.9, pos=None):
     """The MRF drawn as a panel of its own, for a figure column rather than
-    an inset inside a results panel. No frame, equal aspect."""
-    G, pos = _graph_pos(theta)
+    an inset inside a results panel. No frame, equal aspect. pos overrides the
+    automatic layout (e.g. a cube projection for the Necker cube)."""
+    G, auto = _graph_pos(theta)
+    if pos is None:
+        pos = auto
     nx.draw_networkx_edges(G, pos, ax=ax, width=lw, edge_color='0.3')
     nx.draw_networkx_nodes(G, pos, ax=ax, node_size=node_size, node_color='k')
     ax.set_xticks([])
@@ -4701,7 +4704,7 @@ def _graph_panel(ax, theta, label=None, node_size=60, lw=0.9):
     ax.set_aspect('equal')
     ax.margins(0.14)
     if label:
-        ax.set_title(label, fontsize=12)
+        ax.set_title(label, fontsize=14)
     return ax
 
 
@@ -5499,7 +5502,8 @@ def plot_n_fixed_points(n=20, p=0.1, n_samples=100, lam1_grid=np.linspace(0, 2, 
                         alphas=(0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=400,
                         n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
                         n_iter=2000, tol=1e-12, seed=0, recompute=False,
-                        save=True, fname='n_fixed_points_n20_i400', folder_save=ZHENG_DIR):
+                        save=True, fname='n_fixed_points_n20_i400', folder_save=ZHENG_DIR,
+                        ax=None):
     """Average number of stable fixed points of each variational algorithm as
     the ferromagnetic coupling scale lam1 grows, over n_samples random PGMs
     (fresh Erdos-Renyi graph, n nodes, edge prob p). Per sample one disorder
@@ -5541,7 +5545,8 @@ def plot_n_fixed_points(n=20, p=0.1, n_samples=100, lam1_grid=np.linspace(0, 2, 
         print(f'saved {f_c}  {counts.shape}')
     mean = np.nanmean(counts, axis=2)
     sem = np.nanstd(counts, axis=2) / np.sqrt(counts.shape[2])
-    fig, ax = plt.subplots(figsize=(4.2, 3.4))
+    own = ax is None
+    fig, ax = (plt.subplots(figsize=(4.2, 3.4)) if own else (ax.figure, ax))
     for mi, m in enumerate(ms):
         ax.plot(lam1_grid, mean[:, mi], color=m['c'], ls=m['ls'], lw=2.0,
                 label=m['lab'])
@@ -5552,12 +5557,12 @@ def plot_n_fixed_points(n=20, p=0.1, n_samples=100, lam1_grid=np.linspace(0, 2, 
     ax.set_title(f'Erdos-Renyi, {n} nodes, $p$={p:g} '
                  f'({n_samples} samples)', fontsize=16)
     ax.spines['right'].set_visible(False); ax.spines['top'].set_visible(False)
-    ax.legend(frameon=False, fontsize=14)
-    # ax.set_yscale('log')
-    fig.tight_layout()
-    if save:
-        for ext in ('png', 'pdf'):
-            fig.savefig(DATA_FOLDER + f'{fname}.{ext}', dpi=400, bbox_inches='tight')
+    if own:
+        ax.legend(frameon=False, fontsize=14)
+        fig.tight_layout()
+        if save:
+            for ext in ('png', 'pdf'):
+                fig.savefig(DATA_FOLDER + f'{fname}.{ext}', dpi=400, bbox_inches='tight')
     return fig
 
 
@@ -5587,7 +5592,8 @@ def fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
         for mi, m in enumerate(ms):
             counts[ji, mi] = count_fixed_points(
                 m['kind'], Jm, Bv, alpha=m['alpha'], n_iter=n_iter, tol=tol,
-                cluster_tol=cluster_tol, seed_structured=True)
+                cluster_tol=cluster_tol, seed_structured=True,
+                n_init=5000, n_corner=500, n_eig=500)
     np.save(f_c, counts)
     print('saved {}  {}'.format(f_c, counts.shape))
     return counts, ms, j_grid
@@ -5596,22 +5602,134 @@ def fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
 def plot_fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
                                   alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER,
                                   recompute=False, save=True,
-                                  fname='n_fixed_points_necker', **kw):
+                                  fname='n_fixed_points_necker', ax=None, **kw):
     """Number of fixed points vs J on the Necker cube, one line per algorithm (MF and
     FBP at several alpha). Reads/creates the cache via fixed_points_vs_J_necker."""
     counts, ms, j_grid = fixed_points_vs_J_necker(
         j_grid=j_grid, alphas=alphas, theta=theta, recompute=recompute, **kw)
-    fig, ax = plt.subplots(figsize=(4.6, 3.6))
+    own = ax is None
+    fig, ax = (plt.subplots(figsize=(4.6, 3.6)) if own else (ax.figure, ax))
     for mi, m in enumerate(ms):
         ax.plot(j_grid, counts[:, mi], color=m['c'], ls=m['ls'], lw=2.0, label=m['lab'])
     ax.set_xlabel('coupling $J$'); ax.set_ylabel('number of fixed points')
     ax.set_title('Necker cube: fixed points vs $J$')
     ax.spines['right'].set_visible(False); ax.spines['top'].set_visible(False)
-    ax.legend(frameon=False, fontsize=11)
+    if own:
+        ax.legend(frameon=False, fontsize=11)
+        fig.tight_layout()
+        if save:
+            for ext in ('png', 'pdf'):
+                fig.savefig(DATA_FOLDER + '{}.{}'.format(fname, ext), dpi=400, bbox_inches='tight')
+    return fig
+
+
+def algo_jstar(W, kind, alpha, hi, lo=1e-4):
+    """Coupling scale where an algorithm's paramagnetic (undecided) fixed point
+    loses stability, from the largest eigenvalue of its linearised map at m=0.
+    W is the unit-scale coupling matrix (U_ij on the edges), couplings = J*W.
+    MF: J* = 1/mu_max(W) (the map Jacobian is J*W, linear in J). FBP/LBP: the
+    message Jacobian is M_{(i->j),(k->i)} = [tanh(a*J*W_ij)/a]*(1-a if k==j else 1)
+    (non-backtracking, with a (1-alpha) backtracking term); J* solves its leading
+    eigenvalue = 1 (the tanh gain makes this nonlinear in J). Returns nan when the
+    fixed point never destabilises for J in [lo, hi]."""
+    if kind == 'mf':
+        mu = np.linalg.eigvalsh(W).max()
+        return 1.0 / mu if mu > 1e-12 else np.nan
+    mask = W != 0
+    src, dst, rev = _edge_index(mask)
+    E = len(src)
+    if E == 0:
+        return np.nan
+    Wmask = np.zeros((E, E))                    # alpha-dependent, J-independent pattern
+    for e in range(E):
+        inc = np.nonzero(dst == src[e])[0]      # messages feeding edge e (k -> i)
+        Wmask[e, inc] = np.where(inc == rev[e], 1.0 - alpha, 1.0)
+    w = W[src, dst]
+    def gap(lam):
+        gain = np.tanh(alpha * lam * w) / alpha
+        return np.linalg.eigvals(gain[:, None] * Wmask).real.max() - 1.0
+    if gap(hi) < 0:
+        return np.nan
+    if gap(lo) > 0:
+        return lo
+    return scipy.optimize.brentq(gap, lo, hi, xtol=1e-3)
+
+
+def plot_n_fixed_points_grid(n=20, ps=(0.1, 0.2, 0.3), n_samples=200,
+                             lam1_grid=np.linspace(0, 2, 21),
+                             alphas=(0.1, 0.5, 1.0, 1.5, 2.0), lam_B=0.0,
+                             n_init=500, n_corner=100, n_eig=100, eps=1.0,
+                             cluster_tol=1e-2, n_iter=2000, tol=1e-12, seed=0,
+                             j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
+                             recompute=False, save=True, fname='n_fixed_points_grid',
+                             er_fname='n_fixed_points_n20_i500'):
+    """Fixed-point-count figure as a row of panels, each with an example PGM on
+    top: Erdos-Renyi at every p in `ps`, then the Necker cube. The ER panels
+    reuse plot_n_fixed_points (its caches under er_fname), the last reuses
+    plot_fixed_points_vs_J_necker; a single legend serves all (same alphas)."""
+    ncol = len(ps) + 1
+    fig = plt.figure(figsize=(3.4 * ncol, 3.6))
     fig.tight_layout()
+    gs = fig.add_gridspec(2, ncol, height_ratios=[1.0, 2.5], hspace=0.08,
+                          wspace=0.3)
+    top = [fig.add_subplot(gs[0, c]) for c in range(ncol)]
+    main = [fig.add_subplot(gs[1, c]) for c in range(ncol)]
+    ms0 = [m for m in _susc_methods(alphas) if m['kind'] != 'exact']
+    for c, p in enumerate(ps):
+        plot_n_fixed_points(n=n, p=p, n_samples=n_samples, lam1_grid=lam1_grid,
+                            alphas=alphas, lam_B=lam_B, n_init=n_init,
+                            n_corner=n_corner, n_eig=n_eig, eps=eps,
+                            cluster_tol=cluster_tol, n_iter=n_iter, tol=tol,
+                            seed=seed, recompute=recompute, save=False,
+                            fname=er_fname, ax=main[c])
+        main[c].set_title('')
+        n_thr = min(n_samples, 40)             # per-algo J* (largest eigenvalue), graph-averaged
+        thr = {mi: [] for mi in range(len(ms0))}
+        for r in range(n_thr):
+            rg = np.random.default_rng(seed * n_samples + r)
+            A0 = np.triu((rg.random((n, n)) < p).astype(float), 1); th0 = A0 + A0.T
+            U0 = np.triu(rg.uniform(0., 1., (n, n)), 1); U0 = U0 + U0.T
+            W0 = th0 * U0
+            for mi, m in enumerate(ms0):
+                js = algo_jstar(W0, m['kind'], m['alpha'], hi=lam1_grid[-1])
+                if np.isfinite(js):
+                    thr[mi].append(js)
+        for mi, m in enumerate(ms0):
+            if thr[mi]:
+                main[c].axvline(np.mean(thr[mi]), color=m['c'], ls=':', lw=1.2,
+                                alpha=0.8, zorder=0)
+        rng = np.random.default_rng(seed * n_samples)          # sample r=0 graph
+        A = np.triu((rng.random((n, n)) < p).astype(float), 1)
+        _graph_panel(top[c], A + A.T, label=f'Erdős–Rényi, $p={p:g}$',
+                     node_size=7, lw=0.4)
+    plot_fixed_points_vs_J_necker(j_grid=j_grid, alphas=alphas,
+                                  recompute=recompute, save=False, ax=main[-1])
+    main[-1].set_title('')
+    for m in ms0:                              # per-algo J* on the cube (W = adjacency)
+        js = algo_jstar(THETA_NECKER, m['kind'], m['alpha'], hi=j_grid[-1])
+        if np.isfinite(js):
+            main[-1].axvline(js, color=m['c'], ls=':', lw=1.2, alpha=0.8, zorder=0)
+    main[-1].set_ylabel('')
+    main[0].set_ylabel('Number of fixed points')
+    d = 0.55                               # cube depth offset (node i = binary i)
+    cube_pos = {i: np.array([(i & 1) + d * ((i >> 2) & 1),
+                             ((i >> 1) & 1) + d * ((i >> 2) & 1)]) for i in range(8)}
+    _graph_panel(top[-1], THETA_NECKER, label='Necker cube', node_size=14,
+                 lw=0.9, pos=cube_pos)
+    for c in range(1, len(ps)):
+        main[c].set_ylabel('')
+    from matplotlib.ticker import MaxNLocator
+    for a in main:                         # integer y ticks only, limits unchanged
+        a.yaxis.set_major_locator(MaxNLocator(integer=True))
+    ms = [m for m in _susc_methods(alphas) if m['kind'] != 'exact']
+    handles = [plt.Line2D([0], [0], color=m['c'], ls=m['ls'], lw=2.0,
+                          label=m['lab']) for m in ms]
+    handles.append(plt.Line2D([0], [0], color='0.4', ls=':', lw=1.2,
+                              label=r'$J^*$ (max. eigenvalue)'))
+    main[0].legend(handles=handles, frameon=False, fontsize=10, loc='upper left')
     if save:
         for ext in ('png', 'pdf'):
-            fig.savefig(DATA_FOLDER + '{}.{}'.format(fname, ext), dpi=400, bbox_inches='tight')
+            fig.savefig(DATA_FOLDER + f'{fname}.{ext}', dpi=400, bbox_inches='tight')
     return fig
 
 
@@ -6263,34 +6381,27 @@ if __name__ == "__main__":
     #                   clean_seed=False, fname='zheng_large_spiking',
     #                   recompute=False, band='sem', ref='attractor',
     #                   gibbs_sweeps=1000)
-    # plot_n_fixed_points(n=20, p=0.1, n_samples=200, lam1_grid=np.linspace(0, 2, 21),
-    #                 alphas=(0.1, 0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=500,
-    #                 n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
-    #                 n_iter=2000, tol=1e-12, seed=0, recompute=False,
-    #                 save=True, fname='n_fixed_points_n20_i500')
-    # plot_n_fixed_points(n=20, p=0.2, n_samples=200, lam1_grid=np.linspace(0, 2, 21),
-    #                 alphas=(0.1, 0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=500,
-    #                 n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
-    #                 n_iter=2000, tol=1e-12, seed=0, recompute=False,
-    #                 save=True, fname='n_fixed_points_n20_i500')
-    # plot_n_fixed_points(n=20, p=0.3, n_samples=200, lam1_grid=np.linspace(0, 2, 21),
-    #                 alphas=(0.1, 0.5, 1.0, 1.5, 2.0), lam_B=0.0, n_init=500,
-    #                 n_corner=100, n_eig=100, eps=1.0, cluster_tol=1e-2,
-    #                 n_iter=2000, tol=1e-12, seed=0, recompute=False,
-    #                 save=True, fname='n_fixed_points_n20_i500')
-    # plot_fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
-    #                               alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER,
-    #                               recompute=False, save=True,
-    #                               fname='n_fixed_points_necker')
-    # plot_fixed_points_grid_necker()
 
-    plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
-                        n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1, tau_leak=4)
-    plot_spike_examples(name='grid', n=8, lam_J=0.4, lam_B=0.5,
-                        n_pool=10, T_tau=40.0, fname='spike_examples_grid', dt=0.1, tau_leak=4)
+    # plot_spike_examples(name='chain', n=8, lam_J=0.4, lam_B=0.5,
+    #                     n_pool=10, T_tau=40.0, fname='spike_examples_chain', dt=0.1, tau_leak=4)
+    # plot_spike_examples(name='grid', n=8, lam_J=0.4, lam_B=0.5,
+    #                     n_pool=10, T_tau=40.0, fname='spike_examples_grid', dt=0.1, tau_leak=4)
     plot_spike_examples(name='Necker', n=8, lam_J=(0.54, 0.72, 1.05), lam_B=0.,
                         n_pool=3, T_tau=34600.0, fname='spike_examples_cube', dt=0.1,
                         tau_ms=25., tau_s=3, tau_leak=4, rate_gain=25., rate_base=35.,
                         gibbs_every=8, t_window=((168, 198), (833, 863), (348, 378)),
                         spike_lw=.12, rate_pad=35., logratio=True, seed=22)
+    # plot_fixed_points_vs_J_necker(j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
+    #                               alphas=(0.5, 1.0, 1.5, 2.0), theta=THETA_NECKER,
+    #                               recompute=True, save=True,
+    #                               fname='n_fixed_points_necker')
+    
+    # plot_n_fixed_points_grid(n=20, ps=(0.1, 0.2, 0.3), n_samples=200,
+    #                          lam1_grid=np.linspace(0, 2, 21),
+    #                          alphas=(0.1, 0.5, 1.0, 1.5, 2.0), lam_B=0.0,
+    #                          n_init=500, n_corner=100, n_eig=100, eps=1.0,
+    #                          cluster_tol=1e-2, n_iter=2000, tol=1e-12, seed=0,
+    #                          j_grid=np.round(np.arange(0.1, 4.01, 0.05), 3),
+    #                          recompute=False, save=True, fname='n_fixed_points_grid',
+    #                          er_fname='n_fixed_points_n20_i500')
 
