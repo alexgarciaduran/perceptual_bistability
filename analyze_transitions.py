@@ -395,8 +395,8 @@ def count_fixed_points(j, b=0, theta=THETA, n_seeds=2000, atol=1e-2):
     return len(fps), int((idxs == 0).sum()), int((idxs == 1).sum())
 
 
-def plot_n_fixed_points(j_list=np.arange(0., 2.01, 0.01), b=0, theta=THETA,
-                        n_seeds=4000):
+def plot_n_fixed_points(j_list=np.arange(0., 2.01, 0.05), b=0, theta=THETA,
+                        n_seeds=1000):
     """Number of mean-field fixed points as a function of coupling J."""
     os.makedirs(SV_FOLDER, exist_ok=True)
     total, stable, saddle = np.array([count_fixed_points(j, b, theta, n_seeds)
@@ -2790,7 +2790,7 @@ if __name__ == '__main__':
     # plot_phase_grid(j=2.0, b=0, theta=THETA, path=None, name='MAP')
     # plot_variance_envelope()
     # plot_peak_projection_vs_J()
-    # plot_n_fixed_points()
+    plot_n_fixed_points()
     # plot_nucleation_eigengrid(0.8, with_sim=True)
     # plot_nucleation_eigengrid(1.2, with_sim=True)
     # j = 2
@@ -2806,9 +2806,9 @@ if __name__ == '__main__':
     # plot_sims_vs_map(recompute=False, idx=0)
     # plot_sims_vs_map(recompute=False, idx=6)
     # plot_sims_vs_map(recompute=False, idx=7)
-    plot_gmam_eigengrid(2.0, 0.05)
-    plot_route_vs_alpha(numiters=1600)
-    plot_route_vs_alpha(numiters=600)
-    plot_action_vs_alpha(numiters=1600)
-    plot_action_vs_alpha(numiters=600)
+    # plot_gmam_eigengrid(2.0, 0.05)
+    # plot_route_vs_alpha(numiters=1600)
+    # plot_route_vs_alpha(numiters=600)
+    # plot_action_vs_alpha(numiters=1600)
+    # plot_action_vs_alpha(numiters=600)
     
